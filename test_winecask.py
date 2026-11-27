@@ -351,6 +351,13 @@ class Commands(unittest.TestCase):
         self.assertEqual(code, 0); self.assertTrue(out.strip().endswith(f"{bin_}/winetricks"), out)
         self.assertEqual(quiet(S.cmd_tricks, [])[0], 1)
 
+    def test_dir_share_starts_in_that_folder(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t5"])
+        d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/game.exe"; open(exe, "w").close()
+        out = quiet(S.cmd_run, ["--dry-run", "--dir", "t5", exe])[1]
+        self.assertIn(f"--chdir {d} --", out)
+        self.assertIn(f"--chdir {TMP}", quiet(S.cmd_run, ["--dry-run", "t5", exe])[1])
+
     def test_unknown_prefix_and_bad_name(self):
         self.assertEqual(quiet(S.cmd_run, ["--dry-run", "nope", "winecfg"])[0], 1); self.assertEqual(quiet(S.cmd_run, ["../x", "winecfg"])[0], 1)
 

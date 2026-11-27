@@ -27,7 +27,7 @@ def xauth_path(name):
     return f"{rt if os.access(rt, os.W_OK) else DATA + '/run'}/winecask-{name}.xauth"
 
 
-def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=(), dirs=(), wait=True):
+def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=(), dirs=(), wait=True, cwd=None):
     """Build the bubblewrap command for the prefix and run it (or print it for --dry-run). Returns the exit status."""
     if os.environ.get("WINECASK_ACTIVE"): die("already inside an winecask sandbox")
     dry = o.get("--dry-run")
@@ -40,7 +40,7 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
     prog = seccomp_program(host["machine"], cfg["allow_syscall"], cfg["compat32"])
     if prog is None: die(f"no system-call filter for {host['machine']}; refusing to run unfiltered")
     if not dry: ensure_prefix(name)
-    argv, notes = sandbox(name, cfg, profile, command, host=host, wine=wine, runner_share=share, files=files, dirs=dirs, net=net, wait=wait and not o.get("--no-wait"), bwrap=bwrap)
+    argv, notes = sandbox(name, cfg, profile, command, host=host, wine=wine, runner_share=share, files=files, dirs=dirs, net=net, wait=wait and not o.get("--no-wait"), bwrap=bwrap, cwd=cwd)
     for n in notes: warn(n)
     if dry:
         print(shlex.join(argv)); return 0
@@ -82,7 +82,7 @@ def wine_command(arg):
 def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
     cfg = cfg or load_conf(name)
     wine, share = need_wine(cfg)
-    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs)
+    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, cwd=dirs[0] if dirs else None)
 
 
 def target_shares(arg, dir_share):

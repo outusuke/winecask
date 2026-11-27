@@ -46,7 +46,7 @@ def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait):
     return env
 
 
-def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, files=(), dirs=(), net=None, environ=None, seccomp_fd="FD", wait=True, bwrap="bwrap", seccomp=True):
+def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, files=(), dirs=(), net=None, environ=None, seccomp_fd="FD", wait=True, bwrap="bwrap", seccomp=True, cwd=None):
     """-> (argv, notes). command: the program and its arguments (wine ..., winetricks ..., or a shell). seccomp_fd: the number of the open filter file."""
     p = PROFILES[profile]
     environ = os.environ if environ is None else environ
@@ -94,6 +94,6 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     for r in cfg["share"]: a += ["--bind", r, r]
     env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait)
     for k in sorted(env): a += ["--setenv", k, env[k]]
-    a += ["--chdir", home, "--"]
+    a += ["--chdir", cwd or home, "--"]
     a += ([SH, "-c", WRAP, "winecask"] if wait else []) + list(command)
     return a, notes
