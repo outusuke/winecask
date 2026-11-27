@@ -1,0 +1,123 @@
+#| 30_conf: Where a prefix lives, and reading and writing its settings file.
+#| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
+
+def conf_path(name):
+    return f"{CONF}/{name}.conf"
+
+
+def prefix_root(name):
+    return f"{PREFIXES}/{name}"
+
+
+def private_home(name):
+    """What the program sees as its home. The Wine prefix is private_home/.wine; nothing else of yours is in there."""
+    return f"{prefix_root(name)}/home"
+
+
+def default_conf():
+    return {**SCALARS, **{k: TEXT_DEFAULTS.get(k, "") for k in TEXTS}, **{k: [] for k in LISTS}}
+
+
+def path_ok(p):
+    return os.path.isabs(p) and os.path.normpath(p) not in ("/", HOME) and "\n" not in p
+
+
+def syscall_ok(n):
+    return n in EXTRA_SYSCALLS or n in ALLOW_GROUPS
+
+
+def list_error(key, v):
+    """None if v is fine as an entry of the list setting `key`, else why not."""
+    if key in ("share", "share_ro"): return None if path_ok(v) else "needs an absolute path (not / or your home)"
+    if key == "allow_syscall": return None if syscall_ok(v) else f"can't be allowed here; one of {', '.join(list(ALLOW_GROUPS) + list(EXTRA_SYSCALLS))}"
+    if key == "setenv":
+        n = v.partition("=")[0]
+        if "=" not in v or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n) or "\n" in v: return "needs NAME=value"
+        if n in ENV_DENY: return f"{n} is set by winecask itself"
+    return None
+
+
+def parse_conf(path):
+    """Plain key=value, '#' starts a comment. A line that makes no sense is reported and skipped (a typo must not silently mean something else)."""
+    cfg = default_conf()
+    try:
+        with open(path, errors="replace") as f: lines = f.read().splitlines()
+    except OSError:
+        return cfg
+    for n, line in enumerate(lines, 1):
+        line = re.sub(r"(^|\s)#.*$", "", line).strip()
+        if not line: continue
+        at = f"{path}:{n}"
+        k, eq, v = (x.strip() for x in line.partition("="))
+        if not eq: warn(f"{at}: ignoring this line: expected key=value"); continue
+        if k in LISTS:
+            e = list_error(k, v)
+            if e: warn(f"{at}: {k}={v} {e}, ignored")
+            elif v not in cfg[k]: cfg[k].append(v)
+        elif k in SCALARS:
+            b = parse_bool(v)
+            if b is None: warn(f"{at}: {k}={v} is not 0 or 1, ignored")
+            else: cfg[k] = b
+        elif k in TEXTS:
+            if re.fullmatch(TEXTS[k], v): cfg[k] = v
+            else: warn(f"{at}: {k}={v} is not valid, ignored")
+        else:
+            warn(f"{at}: ignoring unknown setting '{k}'")
+    return cfg
+
+
+def render_conf(name, cfg):
+    out = [f"# winecask settings for {name}; 'winecask set {name} KEY VALUE' edits them"]
+    out += [f"{k}={int(cfg[k])}" for k in SCALARS]
+    out += [f"{k}={cfg[k]}" for k in TEXTS if cfg[k] and cfg[k] != TEXT_DEFAULTS.get(k)]
+    out += [f"{k}={v}" for k in LISTS for v in cfg[k]]
+    return "\n".join(out) + "\n"
+
+
+def write_atomic(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp.")
+    try:
+        with os.fdopen(fd, "w") as f: f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+
+
+def load_conf(name):
+    if not os.path.exists(conf_path(name)): die(f"no prefix '{name}' (winecask create {name}); winecask list shows yours")
+    return parse_conf(conf_path(name))
+
+
+def save_conf(name, cfg):
+    write_atomic(conf_path(name), render_conf(name, cfg))
+
+
+def set_value(cfg, key, value):
+    """Change one setting; returns an error text or None. A list key adds the value, or removes it when it starts with '-'."""
+    if key in SCALARS:
+        b = parse_bool(value)
+        if b is None: return f"{key} takes 0 or 1"
+        cfg[key] = b
+    elif key in TEXTS:
+        if not re.fullmatch(TEXTS[key], value): return f"'{value}' is not valid for {key}" + (" (auto, wayland, x11 or both)" if key == "display" else "")
+        cfg[key] = value
+    elif key in LISTS:
+        rm = value.startswith("-")
+        v = value[1:] if rm else value
+        if key in ("share", "share_ro"): v = os.path.abspath(os.path.expanduser(v))
+        if rm:
+            hit = [x for x in cfg[key] if x == v or (key == "setenv" and x.partition("=")[0] == v)]
+            if not hit: return f"{v} is not in {key}"
+            for x in hit: cfg[key].remove(x)
+        else:
+            e = list_error(key, v)
+            if e: return f"'{v}' {e}"
+            if key == "setenv": cfg[key] = [x for x in cfg[key] if x.partition("=")[0] != v.partition("=")[0]]
+            if v not in cfg[key]: cfg[key].append(v)
+    else:
+        return f"unknown setting '{key}'; known: {', '.join(list(SCALARS) + list(TEXTS) + list(LISTS))}"
+    return None

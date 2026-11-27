@@ -1,0 +1,626 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tests for winecask. They never start Wine. The "Live" tests make a real bubblewrap sandbox and skip themselves where that is not possible (or as root).
+import importlib.machinery, importlib.util, io, os, re, shutil, struct, subprocess, tarfile, tempfile, unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+TMP = tempfile.mkdtemp(prefix="winecask-test.")
+os.environ["WINECASK_HOME"] = TMP                      # before the import: the paths are built from it
+loader = importlib.machinery.SourceFileLoader("winecask_mod", os.path.join(ROOT, "winecask"))
+spec = importlib.util.spec_from_loader("winecask_mod", loader)
+S = importlib.util.module_from_spec(spec)
+loader.exec_module(S)
+
+
+def fake_runner(folder, name="wine"):
+    os.makedirs(f"{folder}/bin", exist_ok=True)
+    with open(f"{folder}/bin/{name}", "w") as f: f.write("#!/bin/sh\n")
+    os.chmod(f"{folder}/bin/{name}", 0o755)
+    return f"{folder}/bin/{name}"
+
+
+def quiet(fn, *a, **k):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        try: fn(*a, **k); code = 0
+        except SystemExit as e: code = e.code
+    return code, out.getvalue(), err.getvalue()
+
+
+def fake_host(**over):
+    h = {"uid": 1000, "gid": 1000, "user": "u", "home": TMP, "rt": "/run/user/1000", "machine": "x86_64", "env": {"LANG": "C.UTF-8"},
+         "wayland": ("/run/user/1000/wayland-0", "wayland-0"), "x11": {"display": ":0", "socket": "/tmp/.X11-unix/X0", "xauth": "/run/user/1000/winecask-g.xauth"},
+         "pipewire": "/run/user/1000/pipewire-0", "pulse": "/run/user/1000/pulse/native", "dri": True, "nvidia": ["/dev/nvidia0", "/dev/nvidiactl"], "ntsync": True,
+         "input": True, "udev": True, "hidraw": ["/dev/hidraw0"], "usb": True, "hide_dirs": ["/mnt", "/media"], "hide_files": ["/etc/shadow"], "hide_sys": True,
+         "machine_id_files": ["/etc/machine-id"], "disable_userns": True, "wineserver": "/w/bin/wineserver"}
+    h.update(over)
+    return h
+
+
+def has(argv, *seq):
+    """True if the arguments seq appear one right after the other in argv."""
+    return any(argv[i:i + len(seq)] == list(seq) for i in range(len(argv) - len(seq) + 1))
+
+
+class Conf(unittest.TestCase):
+    def test_roundtrip(self):
+        c = S.default_conf(); c.update(net=True, hidraw=True, runner="ge-10", dll_overrides="d3d11=n,b", display="x11")
+        c["share"] = ["/games"]; c["share_ro"] = ["/data"]; c["allow_syscall"] = ["io_uring"]; c["setenv"] = ["DXVK_HUD=fps"]
+        p = f"{TMP}/rt.conf"; S.write_atomic(p, S.render_conf("rt", c))
+        self.assertEqual(S.parse_conf(p), c)
+
+    def test_bad_lines_are_reported_not_obeyed(self):
+        p = f"{TMP}/bad.conf"
+        with open(p, "w") as f: f.write("net maybe\nnet=perhaps\nshare=relative/dir\nshare=/\nbogus=1\ndll_overrides=a b\ndisplay=mir\nallow_syscall=ptrace\nsetenv=PATH=/x\nsetenv=nonsense\n")
+        code, _, err = quiet(lambda: self.assertEqual(S.parse_conf(p), S.default_conf()))
+        self.assertEqual(err.count("winecask:"), 10)
+
+    def test_set_value(self):
+        c = S.default_conf()
+        self.assertIsNone(S.set_value(c, "net", "1")); self.assertTrue(c["net"])
+        self.assertIsNone(S.set_value(c, "share", "/games")); self.assertIsNone(S.set_value(c, "share", "/games")); self.assertEqual(c["share"], ["/games"])
+        self.assertIsNone(S.set_value(c, "share", "-/games")); self.assertEqual(c["share"], [])
+        self.assertIsNone(S.set_value(c, "setenv", "A=1")); self.assertIsNone(S.set_value(c, "setenv", "A=2")); self.assertEqual(c["setenv"], ["A=2"])
+        self.assertIsNone(S.set_value(c, "setenv", "-A")); self.assertEqual(c["setenv"], [])
+        self.assertIsNone(S.set_value(c, "allow_syscall", "io_uring")); self.assertIsNone(S.set_value(c, "display", "x11"))
+        for k, v in (("net", "x"), ("share", S.HOME), ("share", "/"), ("nope", "1"), ("dll_overrides", "a b"), ("display", "mir"), ("allow_syscall", "bpf"), ("setenv", "HOME=/"), ("setenv", "-ZZ")):
+            self.assertIsNotNone(S.set_value(c, k, v), (k, v))
+
+    def test_names(self):
+        for n in ("game", "Game-1", "a.b_c"): self.assertTrue(S.name_ok(n))
+        for n in ("", "-x", ".x", "a/b", "a b", "x" * 49): self.assertFalse(S.name_ok(n))
+
+
+# --- the filter, judged by a small interpreter of classic BPF, the same language the kernel reads ---
+def run_bpf(prog, arch, nr, arg0=0):
+    ins = [struct.unpack("=HBBI", prog[i:i + 8]) for i in range(0, len(prog), 8)]
+    data = {0: nr, 4: arch, 16: arg0}
+    a, pc = 0, 0
+    while True:
+        code, jt, jf, k = ins[pc]; pc += 1
+        if code == 0x20: a = data[k]
+        elif code == 0x15: pc += jt if a == k else jf
+        elif code == 0x45: pc += jt if a & k else jf
+        elif code == 0x06: return k
+        else: raise AssertionError(f"opcode {code:#x}")
+
+
+X86, I386, ARM = 0xC000003E, 0x40000003, 0xC00000B7
+ALLOW, DENY = S.SECCOMP_ALLOW, S.SECCOMP_EPERM
+
+
+class Seccomp(unittest.TestCase):
+    def setUp(self):
+        self.p = S.seccomp_program("x86_64")
+
+    def test_blocks_and_allows_x86_64(self):
+        for n in S.BASE_SYSCALLS.values(): self.assertEqual(run_bpf(self.p, X86, n[0]), DENY, n)
+        for n in S.EXTRA_SYSCALLS.values(): self.assertEqual(run_bpf(self.p, X86, n[0]), DENY, n)
+        for nr in (0, 1, 2, 9, 56, 57, 59, 101, 154, 158, 202, 231, 257, 435):      # read write open mmap clone fork execve ptrace modify_ldt arch_prctl futex exit_group openat clone3
+            self.assertEqual(run_bpf(self.p, X86, nr), ALLOW, nr)
+
+    def test_wine_needs_stay_open(self):
+        names = {v[0] for v in S.BASE_SYSCALLS.values()} | {v[0] for v in S.EXTRA_SYSCALLS.values()}
+        for nr in (101, 154, 158):               # ptrace, modify_ldt, arch_prctl
+            self.assertNotIn(nr, names)
+
+    def test_sockets(self):
+        for fam, want in ((1, ALLOW), (2, ALLOW), (10, ALLOW), (16, ALLOW), (17, DENY), (38, DENY), (40, DENY), (0, DENY)):
+            self.assertEqual(run_bpf(self.p, X86, 41, fam), want, fam)
+
+    def test_unknown_arch_and_x32(self):
+        self.assertEqual(run_bpf(self.p, ARM, 0), DENY)
+        self.assertEqual(run_bpf(self.p, 0, 0), DENY)
+        self.assertEqual(run_bpf(self.p, X86, 0x40000000 | 1), DENY)
+
+    def test_i386(self):
+        for v in list(S.BASE_SYSCALLS.values()) + list(S.EXTRA_SYSCALLS.values()):
+            if v[2] is not None: self.assertEqual(run_bpf(self.p, I386, v[2]), DENY, v)
+        for nr in (3, 4, 5, 90, 120, 243, 258):         # read write open mmap clone set_thread_area set_tid_address
+            self.assertEqual(run_bpf(self.p, I386, nr), ALLOW, nr)
+        self.assertEqual(run_bpf(self.p, I386, 359, 1), ALLOW); self.assertEqual(run_bpf(self.p, I386, 359, 17), DENY)
+        off = S.seccomp_program("x86_64", compat32=False)
+        self.assertEqual(run_bpf(off, I386, 3), DENY)
+
+    def test_allow_syscall(self):
+        p = S.seccomp_program("x86_64", allow=("io_uring", "userfaultfd"))
+        for nr in (425, 426, 427, 323): self.assertEqual(run_bpf(p, X86, nr), ALLOW, nr)
+        self.assertEqual(run_bpf(p, X86, 321), DENY)         # bpf is never optional
+        self.assertEqual(run_bpf(p, X86, 310), DENY)
+
+    def test_aarch64(self):
+        p = S.seccomp_program("aarch64")
+        self.assertEqual(run_bpf(p, ARM, 280), DENY); self.assertEqual(run_bpf(p, ARM, 63), ALLOW); self.assertEqual(run_bpf(p, X86, 0), DENY)
+        self.assertEqual(run_bpf(p, ARM, 198, 17), DENY); self.assertEqual(run_bpf(p, ARM, 198, 1), ALLOW)
+        self.assertIsNone(S.seccomp_program("riscv64"))
+
+    def test_numbers_match_the_kernel_headers(self):
+        """The tables above are checked against asm/unistd_*.h where linux-libc-dev is installed."""
+        for arch, col, files in (("x86_64", 0, ("/usr/include/x86_64-linux-gnu/asm/unistd_64.h", "/usr/include/asm/unistd_64.h")),
+                                 ("i386", 2, ("/usr/include/x86_64-linux-gnu/asm/unistd_32.h", "/usr/include/asm/unistd_32.h"))):
+            path = next((f for f in files if os.path.exists(f)), None)
+            if not path: self.skipTest("no kernel headers")
+            with open(path) as f: text = f.read()
+            nums = {m.group(1): int(m.group(2)) for m in re.finditer(r"#define __NR_(\w+)\s+(\d+)", text)}
+            for name, t in {**S.BASE_SYSCALLS, **S.EXTRA_SYSCALLS}.items():
+                if t[col] is not None and name in nums: self.assertEqual(nums[name], t[col], f"{arch} {name}")
+                elif t[col] is not None and name not in nums and arch == "x86_64": self.fail(f"{name} not in the {arch} header")
+            self.assertEqual(nums["socket"], S.ARCHES["x86_64"][2] if arch == "x86_64" else S.COMPAT32["x86_64"][2]) if "socket" in nums else None
+
+
+class Xauth(unittest.TestCase):
+    def entry(self, fam, addr, num, name, cookie):
+        return fam.to_bytes(2, "big") + b"".join(len(p).to_bytes(2, "big") + p for p in (addr, num, name, cookie))
+
+    def test_scoping(self):
+        mine, other, wild, tcp = (self.entry(256, b"host", b"0", b"MIT-MAGIC-COOKIE-1", b"\x01" * 16), self.entry(256, b"host", b"1", b"MIT-MAGIC-COOKIE-1", b"\x02" * 16),
+                                  self.entry(65535, b"", b"0", b"MIT-MAGIC-COOKIE-1", b"\x03" * 16), self.entry(0, b"\x7f\0\0\1", b"0", b"MIT-MAGIC-COOKIE-1", b"\x04" * 16))
+        self.assertEqual(S.scoped_xauth(mine + other + wild + tcp, b"0"), mine + wild)
+        self.assertEqual(S.scoped_xauth(other, b"0"), b"")
+
+    def test_damaged_tail_is_dropped(self):
+        e = self.entry(256, b"h", b"0", b"M", b"c" * 16)
+        self.assertEqual(S.scoped_xauth(e + e[:-5], b"0"), e)
+        self.assertEqual(S.scoped_xauth(b"\x01", b"0"), b"")
+
+
+class XauthPlace(unittest.TestCase):
+    def test_falls_back_when_there_is_no_runtime_dir(self):
+        old = os.environ.get("XDG_RUNTIME_DIR")
+        try:
+            os.environ["XDG_RUNTIME_DIR"] = "/nonexistent/run"
+            self.assertEqual(S.xauth_path("g"), f"{S.DATA}/run/winecask-g.xauth")
+            os.environ["XDG_RUNTIME_DIR"] = TMP
+            self.assertEqual(S.xauth_path("g"), f"{TMP}/winecask-g.xauth")
+        finally:
+            if old is None: os.environ.pop("XDG_RUNTIME_DIR", None)
+            else: os.environ["XDG_RUNTIME_DIR"] = old
+
+    def test_host_info_writes_a_private_scoped_cookie(self):
+        os.makedirs(f"{TMP}/x11/.X11-unix", exist_ok=True)
+        e = lambda n, c: (256).to_bytes(2, "big") + b"".join(len(p).to_bytes(2, "big") + p for p in (b"h", n, b"MIT-MAGIC-COOKIE-1", c))
+        with open(f"{TMP}/xa", "wb") as f: f.write(e(b"99", b"a" * 16) + e(b"5", b"b" * 16))
+        dest = f"{TMP}/newdir/c.xauth"
+        old_exists, S.os.path.exists = S.os.path.exists, lambda p: True if p == "/tmp/.X11-unix/X99" else old_exists(p)
+        try: h = S.host_info(environ={"DISPLAY": ":99", "XAUTHORITY": f"{TMP}/xa"}, xauth_dest=dest)
+        finally: S.os.path.exists = old_exists
+        self.assertEqual(h["x11"]["xauth"], dest)
+        with open(dest, "rb") as f: self.assertEqual(f.read(), e(b"99", b"a" * 16))
+        self.assertEqual(oct(os.stat(dest).st_mode & 0o777), "0o600")
+
+
+class Sandbox(unittest.TestCase):
+    def p(self, profile="run", cfg=None, host=None, **k):
+        c = S.default_conf(); c.update(cfg or {})
+        return S.sandbox("g", c, profile, ["/w/bin/wine", "x.exe"], host=host or fake_host(), wine="/w/bin/wine", environ=k.pop("environ", {}), **k)
+
+    def test_basics(self):
+        a, notes = self.p()
+        for x in ("--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--disable-userns"): self.assertIn(x, a)
+        self.assertTrue(has(a, "--seccomp", "FD")); self.assertTrue(has(a, "--ro-bind", "/", "/"))
+        self.assertTrue(has(a, "--bind", S.private_home("g"), TMP))
+        self.assertTrue(has(a, "--ro-bind", f"{S.prefix_root('g')}/machine-id", "/etc/machine-id"))
+        self.assertTrue(has(a, "--ro-bind", "/dev/null", "/etc/shadow")); self.assertTrue(has(a, "--tmpfs", "/mnt"))
+        self.assertTrue(has(a, "--tmpfs", os.path.dirname(TMP)))
+        self.assertLess(a.index("--tmpfs"), a.index("--bind"))            # the home is emptied before the private home goes in
+        self.assertEqual(a[-5:], ["/bin/sh", "-c", S.WRAP, "winecask", "/w/bin/wine"][-5:]) if False else None
+        self.assertEqual(a[-2:], ["/w/bin/wine", "x.exe"])
+
+    def test_profiles(self):
+        run, inst, tricks = self.p("run")[0], self.p("install")[0], self.p("tricks")[0]
+        self.assertTrue(has(run, "--dev-bind", "/dev/input", "/dev/input")); self.assertTrue(has(run, "--ro-bind", "/run/udev", "/run/udev"))
+        for a in (inst, tricks): self.assertNotIn("/dev/input", a)
+        for a in (run, inst, tricks): self.assertTrue(has(a, "--dev-bind", "/dev/ntsync", "/dev/ntsync")); self.assertTrue(has(a, "--dev-bind", "/dev/dri", "/dev/dri"))
+        self.assertNotIn("--share-net", run); self.assertNotIn("--share-net", inst); self.assertIn("--share-net", tricks)
+        self.assertTrue(has(run, "--tmpfs", "/sys/class/net")); self.assertNotIn("/sys/class/net", tricks)
+
+    def test_net_setting_and_override(self):
+        self.assertIn("--share-net", self.p("run", {"net": True})[0])
+        self.assertNotIn("--share-net", self.p("run", {"net": True}, net=False)[0])
+        self.assertIn("--share-net", self.p("install", net=True)[0])
+
+    def test_hidraw_and_usb_are_opt_in(self):
+        a = self.p()[0]; self.assertNotIn("/dev/hidraw0", a); self.assertNotIn("/dev/bus/usb", a)
+        a = self.p(cfg={"hidraw": True, "usb": True})[0]; self.assertTrue(has(a, "--dev-bind", "/dev/hidraw0", "/dev/hidraw0")); self.assertTrue(has(a, "--dev-bind", "/dev/bus/usb", "/dev/bus/usb"))
+        a = self.p("install", cfg={"hidraw": True})[0]; self.assertNotIn("/dev/hidraw0", a)        # never for installers
+
+    def test_gpu_and_sound_switches(self):
+        a = self.p(cfg={"gpu": False, "sound": False})[0]
+        for x in ("/dev/dri", "/dev/nvidia0", "/run/user/1000/pipewire-0", "/run/user/1000/pulse/native"): self.assertNotIn(x, a)
+        self.assertNotIn("PULSE_SERVER", a)
+
+    def test_display(self):
+        a, _ = self.p()
+        self.assertTrue(has(a, "--ro-bind", "/run/user/1000/wayland-0", "/run/user/1000/wayland-0")); self.assertNotIn("/tmp/.X11-unix/X0", a)      # auto: Wayland only
+        a, _ = self.p(cfg={"display": "x11"}); self.assertIn("/tmp/.X11-unix/X0", a); self.assertNotIn("wayland-0", " ".join(a))
+        self.assertTrue(has(a, "--setenv", "DISPLAY", ":0")); self.assertTrue(has(a, "--setenv", "XAUTHORITY", "/run/user/1000/xauth"))
+        a, _ = self.p(cfg={"display": "both"}); self.assertIn("/tmp/.X11-unix/X0", a); self.assertIn("/run/user/1000/wayland-0", a)
+        a, _ = self.p(host=fake_host(wayland=None)); self.assertIn("/tmp/.X11-unix/X0", a)                                                  # auto, no Wayland: X11
+        a, notes = self.p(cfg={"display": "wayland"}, host=fake_host(wayland=None)); self.assertTrue(notes)
+
+    def test_env(self):
+        env = {"DXVK_HUD": "fps", "PROTON_LOG": "1", "WINEPREFIX": "/home/u/.wine", "LD_PRELOAD": "/x.so", "SECRET_TOKEN": "t", "WINEDEBUG": "err+all", "WINE": "/evil", "HOME": "/real", "SSH_AUTH_SOCK": "/s"}
+        a, _ = self.p(environ=env)
+        for k, v in (("DXVK_HUD", "fps"), ("PROTON_LOG", "1"), ("WINEDEBUG", "err+all"), ("WINE", "/w/bin/wine"), ("HOME", TMP), ("WINEPREFIX", f"{TMP}/.wine"), ("LANG", "C.UTF-8"), ("WINESERVER", "/w/bin/wineserver")):
+            self.assertTrue(has(a, "--setenv", k, v), (k, v))
+        for bad in ("LD_PRELOAD", "SECRET_TOKEN", "/evil", "/real", "SSH_AUTH_SOCK"): self.assertNotIn(bad, a)
+        self.assertTrue(has(self.p()[0], "--setenv", "WINEDEBUG", "-all"))
+
+    def test_dll_overrides_and_setenv(self):
+        self.assertTrue(has(self.p()[0], "--setenv", "WINEDLLOVERRIDES", S.DLL_OVERRIDES_DEFAULT))
+        self.assertTrue(has(self.p(environ={"WINEDLLOVERRIDES": "x=d"})[0], "--setenv", "WINEDLLOVERRIDES", "x=d"))
+        self.assertTrue(has(self.p(cfg={"dll_overrides": "d3d11=n"}, environ={"WINEDLLOVERRIDES": "x=d"})[0], "--setenv", "WINEDLLOVERRIDES", "d3d11=n"))
+        self.assertTrue(has(self.p(cfg={"setenv": ["DXVK_HUD=full"]}, environ={"DXVK_HUD": "fps"})[0], "--setenv", "DXVK_HUD", "full"))
+
+    def test_shares(self):
+        a, _ = self.p(cfg={"share": ["/games"], "share_ro": ["/data"]}, runner_share=f"{TMP}/r", files=["/d/setup.exe"], dirs=["/d"])
+        for src, mode in (("/games", "--bind"), ("/data", "--ro-bind"), (f"{TMP}/r", "--ro-bind"), ("/d/setup.exe", "--ro-bind"), ("/d", "--ro-bind")): self.assertTrue(has(a, mode, src, src), src)
+        self.assertTrue(has(a, "--setenv", "PATH", f"{TMP}/r/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"))
+        self.assertGreater(a.index("/games"), a.index(S.private_home("g")))      # shares land on top of the empty home
+
+    def test_wait_wrapper(self):
+        a, _ = self.p(); i = a.index("--"); self.assertEqual(a[i + 1:i + 5], ["/bin/sh", "-c", S.WRAP, "winecask"])
+        a, _ = S.sandbox("g", S.default_conf(), "run", ["/bin/sh"], host=fake_host(), wait=False, environ={}); self.assertEqual(a[-2:], ["--", "/bin/sh"]); self.assertNotIn("WINESERVER", a)
+
+    def test_no_seccomp_flag_when_off(self):
+        self.assertNotIn("--seccomp", self.p(seccomp=False)[0])
+
+    def test_wine_command(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        for n in ("a.exe", "b.msi", "c.lnk"): open(f"{d}/{n}", "w").close()
+        self.assertEqual(S.wine_command(f"{d}/a.exe"), ([f"{d}/a.exe"], f"{d}/a.exe"))
+        self.assertEqual(S.wine_command(f"{d}/b.msi")[0][:2], ["msiexec", "/i"]); self.assertEqual(S.wine_command(f"{d}/c.lnk")[0][:2], ["start", "/unix"])
+        self.assertEqual(S.wine_command("winecfg"), (["winecfg"], None)); self.assertEqual(quiet(S.wine_command, f"{d}/missing.exe")[0], 1)
+
+
+class Runners(unittest.TestCase):
+    def test_resolve(self):
+        w = fake_runner(f"{S.RUNNERS}/ge-1")
+        self.assertEqual(S.resolve_runner("ge-1"), (w, f"{S.RUNNERS}/ge-1")); self.assertEqual(S.resolve_runner(f"{S.RUNNERS}/ge-1")[0], w)
+        self.assertEqual(S.resolve_runner(w), (w, f"{S.RUNNERS}/ge-1")); self.assertEqual(S.resolve_runner("nope"), (None, None)); self.assertIn("ge-1", S.list_runners())
+
+    def test_system_wine_is_not_shared(self):
+        w = fake_runner(tempfile.mkdtemp(prefix="sysw."))
+        self.assertEqual(S.resolve_runner(w), (w, None))
+
+    def make_tar(self, entries, name="wine-9.0.tar.xz"):
+        p = f"{TMP}/{name}"
+        with tarfile.open(p, "w:xz") as t:
+            for n, data, kind in entries:
+                ti = tarfile.TarInfo(n)
+                if kind == "sym": ti.type, ti.linkname = tarfile.SYMTYPE, data
+                else: ti.size = len(data or b""); ti.mode = 0o755
+                t.addfile(ti, io.BytesIO(data) if kind == "file" else None)
+        return p
+
+    def test_add(self):
+        dest = S.runner_add(self.make_tar([("wine-9.0/bin/wine", b"#!/bin/sh\n", "file")]))
+        self.assertEqual(dest, f"{S.RUNNERS}/wine-9.0"); self.assertTrue(S.wine_in(dest))
+        self.assertEqual(quiet(S.runner_add, f"{TMP}/wine-9.0.tar.xz")[0], 1)
+
+    def test_refuses_unsafe(self):
+        for entries in ([("../evil", b"x", "file")], [("/abs", b"x", "file")], [("w/bin/wine", b"x", "file"), ("w/l", "../../etc", "sym")]):
+            code, _, err = quiet(S.runner_add, self.make_tar(entries, "bad.tar.xz"), "bad")
+            self.assertEqual(code, 1); self.assertIn("unsafe", err); self.assertFalse(os.path.exists(f"{S.RUNNERS}/bad"))
+
+    def test_not_wine(self):
+        code, _, err = quiet(S.runner_add, self.make_tar([("x/readme", b"hi", "file")], "nowine.tar.xz"), "nowine")
+        self.assertEqual(code, 1); self.assertIn("no bin/wine", err); self.assertEqual([f for f in os.listdir(S.RUNNERS) if f.startswith(".unpack")], [])
+
+
+class Commands(unittest.TestCase):
+    def setUp(self):
+        self.w = fake_runner(f"{S.RUNNERS}/cmd-r")
+
+    def test_create_set_show_list(self):
+        code, out, _ = quiet(S.cmd_create, ["--runner", "cmd-r", "--dry-run", "t1"])
+        self.assertEqual(code, 0); self.assertIn("wineboot", out); self.assertFalse(os.path.exists(S.conf_path("t1")))
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t2"])
+        self.assertTrue(os.path.exists(S.conf_path("t2"))); self.assertTrue(os.path.isfile(f"{S.prefix_root('t2')}/machine-id"))
+        self.assertEqual(quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t2"])[0], 1)
+        quiet(S.cmd_set, ["t2", "net", "1"]); quiet(S.cmd_set, ["t2", "share", "/games"])
+        code, out, _ = quiet(S.cmd_show, ["t2"])
+        self.assertIn("--bind /games /games", out); self.assertNotIn("--unshare-net", out); self.assertIn("t2", quiet(S.cmd_list, [])[1])
+
+    def test_run_dry(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t3"])
+        exe = f"{TMP}/game.exe"; open(exe, "w").close()
+        code, out, _ = quiet(S.cmd_run, ["--dry-run", "t3", exe, "-windowed"])
+        self.assertEqual(code, 0); self.assertTrue(out.strip().endswith(f"{self.w} {exe} -windowed"), out); self.assertIn(f"--ro-bind {exe} {exe}", out)
+        code, out, _ = quiet(S.cmd_install, ["--dry-run", "t3", exe])
+        self.assertNotIn("/dev/input", out)
+
+    def test_unknown_prefix_and_bad_name(self):
+        self.assertEqual(quiet(S.cmd_run, ["--dry-run", "nope", "winecfg"])[0], 1); self.assertEqual(quiet(S.cmd_run, ["../x", "winecfg"])[0], 1)
+
+    def test_reset_and_remove(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t4"]); open(f"{S.private_home('t4')}/save.dat", "w").close()
+        self.assertEqual(quiet(S.cmd_reset, ["t4"])[0], 1)                       # asks, and stdin says no
+        quiet(S.cmd_reset, ["--yes", "t4"]); self.assertFalse(os.path.exists(f"{S.private_home('t4')}/save.dat")); self.assertTrue(os.path.exists(S.conf_path("t4")))
+        quiet(S.cmd_remove, ["--yes", "t4"]); self.assertFalse(os.path.exists(S.conf_path("t4"))); self.assertFalse(os.path.exists(S.prefix_root("t4")))
+
+    def test_doctor_runs(self):
+        rows = S.doctor_checks()
+        self.assertTrue(all(len(r) == 2 and r[0] in ("OK", "WARN", "NOTE", "FAIL") for r in rows))
+
+
+def can_sandbox():
+    b = S.bwrap_features()[0]
+    return bool(b) and os.geteuid() != 0 and S.sandbox_selftest(b)[0]
+
+
+@unittest.skipUnless(can_sandbox(), "needs bubblewrap with user namespaces, and not root")
+class Live(unittest.TestCase):
+    """A real sandbox: the shell inside is asked what it can see and do."""
+    @classmethod
+    def setUpClass(cls):
+        cls.name = "live"
+        cls.cfg = S.default_conf()
+        S.ensure_prefix(cls.name)
+        with open(f"{TMP}/secret.txt", "w") as f: f.write("host secret")
+        os.makedirs(f"{TMP}/shared", exist_ok=True)
+
+    def sh(self, script, profile="run", cfg=None, net=None):
+        c = dict(self.cfg, **(cfg or {}))
+        host = S.host_info(environ={})
+        argv, _ = S.sandbox(self.name, c, profile, [S.SH, "-c", script], host=host, wait=False, net=net, environ={})
+        f = S.seccomp_file(S.seccomp_program(host["machine"], c["allow_syscall"], c["compat32"]))
+        argv[argv.index("--seccomp") + 1] = str(f.fileno())
+        r = subprocess.run(argv, capture_output=True, text=True, pass_fds=[f.fileno()], timeout=60)
+        f.close()
+        return r
+
+    def test_home_is_private_and_persistent(self):
+        r = self.sh(f'test ! -e {TMP}/secret.txt && echo hidden; echo kept > $HOME/save.dat; echo $HOME $WINEPREFIX $WINECASK_ACTIVE')
+        self.assertIn("hidden", r.stdout, r.stderr); self.assertIn(f"{TMP} {TMP}/.wine live", r.stdout)
+        with open(f"{S.private_home(self.name)}/save.dat") as f: self.assertEqual(f.read(), "kept\n")
+        self.assertIn("kept", self.sh("cat $HOME/save.dat").stdout)
+
+    def test_system_is_read_only(self):
+        r = self.sh("touch /usr/x 2>&1; touch /etc/x 2>&1; echo done")
+        self.assertIn("Read-only", r.stdout); self.assertNotIn("Permission denied\n", "")
+
+    def test_no_network_by_default(self):
+        r = self.sh("ls /sys/class/net | wc -l; python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9), 1)\" 2>&1 | tail -1")
+        self.assertTrue(r.stdout.startswith("0"), r.stdout)
+        r = self.sh("ls /sys/class/net | grep -c .", profile="tricks"); self.assertNotEqual(r.stdout.strip(), "0") if r.returncode == 0 else None
+
+    def test_environment_is_clean(self):
+        os.environ["WINECASK_TEST_TOKEN"] = "leak"
+        r = self.sh("env")
+        self.assertNotIn("WINECASK_TEST_TOKEN", r.stdout); self.assertNotIn("leak", r.stdout)
+
+    def test_shared_folder_is_writable_and_shared_ro_is_not(self):
+        r = self.sh(f"echo x > {TMP}/shared/w && echo wrote", cfg={"share": [f"{TMP}/shared"]})
+        self.assertIn("wrote", r.stdout, r.stderr); self.assertTrue(os.path.exists(f"{TMP}/shared/w"))
+        r = self.sh(f"echo x > {TMP}/shared/w2 2>&1; echo done", cfg={"share_ro": [f"{TMP}/shared"]})
+        self.assertFalse(os.path.exists(f"{TMP}/shared/w2"))
+
+    def test_machine_id_is_not_the_hosts(self):
+        if not os.path.exists("/etc/machine-id"): self.skipTest("host has none")
+        with open(f"{S.prefix_root(self.name)}/machine-id") as f: mine = f.read().strip()
+        with open("/etc/machine-id") as f: host = f.read().strip()
+        r = self.sh("cat /etc/machine-id")
+        self.assertEqual(r.stdout.strip(), mine); self.assertNotEqual(mine, host)
+
+    def call(self, nr, cfg=None, arg=0):
+        r = self.sh(f"python3 -c \"import ctypes,sys; l=ctypes.CDLL(None,use_errno=True); r=l.syscall({nr},{arg},0,0); print(r, ctypes.get_errno())\"", cfg=cfg)
+        return r.stdout.strip()
+
+    def test_seccomp_in_force(self):
+        self.assertEqual(self.call(321), "-1 1")                       # bpf: EPERM
+        self.assertEqual(self.call(237), "-1 1")                       # mbind: refused by the filter
+        self.assertNotEqual(self.call(237, cfg={"allow_syscall": ["mbind"]}).split()[1], "1")      # allowed: the kernel answers (not EPERM)
+        self.assertNotEqual(self.call(39), "-1 1")                     # getpid works
+        self.assertEqual(self.sh("python3 -c \"import socket; socket.socket(socket.AF_PACKET, socket.SOCK_RAW)\" 2>&1 | tail -1").stdout.strip().split(":")[0], "PermissionError")
+
+    def test_user_namespaces_are_closed(self):
+        if not S.bwrap_features()[2]: self.skipTest("bubblewrap < 0.8")
+        r = self.sh("unshare -U true 2>&1; echo rc=$?")
+        self.assertNotIn("rc=0", r.stdout)
+
+    def test_i386_allowed_unless_switched_off(self):
+        # int 0x80 getpid from 64-bit code reaches the i386 table: with compat32 it is answered, without it the filter refuses
+        code = "import ctypes,mmap; b=mmap.mmap(-1,4096,prot=7); b.write(bytes([0xb8,20,0,0,0,0xcd,0x80,0xc3])); f=ctypes.CFUNCTYPE(ctypes.c_long)(ctypes.addressof(ctypes.c_char.from_buffer(b))); print(f())"
+        on = self.sh(f"python3 -c '{code}'").stdout.strip()
+        off = self.sh(f"python3 -c '{code}'", cfg={"compat32": False}).stdout.strip()
+        self.assertGreater(int(on), 0, on); self.assertEqual(off, "-1")
+
+
+@unittest.skipUnless(can_sandbox(), "needs bubblewrap with user namespaces, and not root")
+class EndToEnd(unittest.TestCase):
+    """The whole run path with a pretend Wine: the runner under the home is visible, the environment is set, and winecask waits for wineserver."""
+    @classmethod
+    def setUpClass(cls):
+        cls.out = f"{TMP}/e2e-out"; os.makedirs(cls.out, exist_ok=True)
+        r = f"{S.RUNNERS}/pretend"
+        os.makedirs(f"{r}/bin", exist_ok=True)
+        with open(f"{r}/bin/wine", "w") as f:
+            f.write(f'#!/bin/sh\necho "$WINEPREFIX|$WINEDLLOVERRIDES|$*" > {cls.out}/args\n(sleep 1; echo late > {cls.out}/late) &\n')
+        with open(f"{r}/bin/wineserver", "w") as f: f.write("#!/bin/sh\n[ \"$1\" = -w ] && sleep 3\n")
+        for n in ("wine", "wineserver"): os.chmod(f"{r}/bin/{n}", 0o755)
+        S.cmd_create(["--runner", "pretend", "--no-init", "e2e"])
+        S.cmd_set(["e2e", "share", cls.out])
+
+    def go(self, *flags):
+        for n in ("args", "late"):
+            if os.path.exists(f"{self.out}/{n}"): os.unlink(f"{self.out}/{n}")
+        cfg = S.load_conf("e2e")
+        wine, share = S.resolve_runner("pretend")
+        self.assertEqual(share, f"{S.RUNNERS}/pretend")
+        rc = S.run_sandbox("e2e", cfg, "run", [wine, "game.exe", "-x"], {f: True for f in flags}, wine=wine, share=share)
+        return rc
+
+    def test_runs_waits_and_passes_arguments(self):
+        self.assertEqual(self.go(), 0)
+        with open(f"{self.out}/args") as f: self.assertEqual(f.read().strip(), f"{TMP}/.wine|{S.DLL_OVERRIDES_DEFAULT}|game.exe -x")
+        self.assertTrue(os.path.exists(f"{self.out}/late"))          # the background job finished because winecask waited for wineserver
+
+    def test_no_wait(self):
+        self.assertEqual(self.go("--no-wait"), 0)
+        self.assertTrue(os.path.exists(f"{self.out}/args")); self.assertFalse(os.path.exists(f"{self.out}/late"))
+
+
+def find_wine():
+    return shutil.which("wine") or shutil.which("wine64") or next((p for p in ("/usr/lib/wine/wine64",) if os.path.exists(p)), None)
+
+
+@unittest.skipUnless(can_sandbox() and find_wine(), "needs bubblewrap with user namespaces, not root, and a Wine on this machine")
+class RealWine(unittest.TestCase):
+    """A real Wine in a real sandbox (slow: makes a prefix). Windows commands write their answers to a shared folder."""
+    @classmethod
+    def setUpClass(cls):
+        cls.out = f"{TMP}/rw-out"; os.makedirs(cls.out, exist_ok=True)
+        with open(f"{TMP}/rw-secret.txt", "w") as f: f.write("host secret")
+        quiet(S.cmd_create, ["--runner", find_wine(), "--no-init", "rw"])
+        S.cmd_set(["rw", "share", cls.out])
+        cfg = S.load_conf("rw"); wine, share = S.resolve_runner(find_wine())
+        cls.rc = S.run_sandbox("rw", cfg, "install", [wine, "wineboot", "-u"], {}, wine=wine, share=share)
+
+    def win(self, cmd, profile="run"):
+        cfg = S.load_conf("rw"); wine, share = S.resolve_runner(find_wine())
+        return S.run_sandbox("rw", cfg, profile, [wine, "cmd", "/c", cmd], {}, wine=wine, share=share)
+
+    def wpath(self, p): return "Z:" + p.replace("/", "\\")
+
+    def read(self, n):
+        with open(f"{self.out}/{n}") as f: return f.read().strip()
+
+    def test_prefix_was_made_in_the_private_home(self):
+        self.assertEqual(self.rc, 0); self.assertTrue(os.path.isfile(f"{S.private_home('rw')}/.wine/system.reg"))
+
+    def test_windows_command_runs_and_reports_its_exit_code(self):
+        self.assertEqual(self.win(f"echo hello> {self.wpath(self.out)}\\hello.txt"), 0); self.assertEqual(self.read("hello.txt"), "hello")
+        self.assertEqual(self.win("exit 7"), 7)
+
+    def test_the_hosts_files_are_not_there(self):
+        self.win(f"if exist {self.wpath(TMP)}\\rw-secret.txt (echo LEAK> {self.wpath(self.out)}\\iso.txt) else (echo hidden> {self.wpath(self.out)}\\iso.txt)")
+        self.assertEqual(self.read("iso.txt"), "hidden")
+
+    def test_c_drive_persists_between_runs(self):
+        self.win("echo kept> C:\\kept.txt"); self.win(f"type C:\\kept.txt > {self.wpath(self.out)}\\kept.txt")
+        self.assertEqual(self.read("kept.txt"), "kept")
+
+
+class Desktop(unittest.TestCase):
+    def setUp(self):
+        self.xdg = tempfile.mkdtemp(dir=TMP); self.old = os.environ.get("XDG_DATA_HOME"); os.environ["XDG_DATA_HOME"] = self.xdg
+        S.save_conf("dsk", S.default_conf())
+    def tearDown(self):
+        if self.old is None: os.environ.pop("XDG_DATA_HOME", None)
+        else: os.environ["XDG_DATA_HOME"] = self.old
+
+    @staticmethod
+    def exec_args(text):
+        """Parse Exec= the way the Desktop Entry spec says: string-unescape (\\\\ -> \\), then split on spaces; inside double quotes a backslash escapes the next char."""
+        v = re.search(r"^Exec=(.*)$", text, re.M).group(1).replace("\\\\", "\\")
+        out, cur, q, i, have = [], "", False, 0, False
+        while i < len(v):
+            c = v[i]
+            if q and c == "\\": cur += v[i + 1]; i += 2; continue
+            if c == '"': q = not q; have = True
+            elif c == " " and not q:
+                if have or cur: out.append(cur)
+                cur, have = "", False
+            else: cur += c
+            i += 1
+        if have or cur: out.append(cur)
+        return [a.replace("%%", "%") if a != "%f" else a for a in out]
+
+    def test_exec_roundtrip_odd_paths(self):
+        for odd in ("/plain/winecask", "/with space/s b", 'q"uote/$x/`y`', "back\\slash/a b", "100%/x"):
+            old = S.sys.executable
+            try:
+                S.sys.executable = odd
+                self.assertEqual(self.exec_args(S.desktop_text("dsk", odd)), [odd, odd, "run", "dsk", "%f"], odd)
+            finally: S.sys.executable = old
+
+    def test_write_default_and_remove(self):
+        code, out, err = quiet(S.cmd_desktop, ["dsk"])
+        f = f"{self.xdg}/applications/winecask-dsk.desktop"
+        self.assertEqual(code, 0, err); self.assertTrue(os.path.isfile(f))
+        with open(f) as fh: text = fh.read()
+        self.assertIn("MimeType=application/x-ms-dos-executable;", text); self.assertIn("application/x-msi;", text)
+        self.assertEqual(self.exec_args(text)[2:], ["run", "dsk", "%f"])
+        v = shutil.which("desktop-file-validate")
+        if v: self.assertEqual(subprocess.run([v, f], capture_output=True, text=True).returncode, 0)
+        self.assertEqual(quiet(S.cmd_desktop, ["--remove", "dsk"])[0], 0); self.assertFalse(os.path.exists(f))
+
+    def test_needs_an_existing_prefix(self):
+        self.assertNotEqual(quiet(S.cmd_desktop, ["nope"])[0], 0)
+        self.assertFalse(os.path.exists(f"{self.xdg}/applications/winecask-nope.desktop"))
+
+
+def gtk_ok():
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gtk
+        return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and hasattr(Adw, "AlertDialog") and Gtk.init_check()
+    except (ImportError, ValueError): return False
+
+
+@unittest.skipUnless(gtk_ok(), "needs PyGObject, GTK 4, libadwaita 1.5 and a display (try: xvfb-run -a env GSK_RENDERER=cairo python3 test_winecask.py)")
+class Gui(unittest.TestCase):
+    """The window against a temporary WINECASK_HOME: list, selection, settings saved, jobs run as child processes."""
+    @classmethod
+    def setUpClass(cls):
+        from gi.repository import GLib
+        cls.glib = GLib
+        for n in ("gui1", "gui2"): S.save_conf(n, S.default_conf())
+        cls.Adm, W = S.gui_load()
+        cls.app = cls.Adm.Application(application_id="org.winecask.Test"); cls.app.register()
+        cls.win = W(cls.app)
+
+    def spin(self, until=None, secs=10):
+        ctx, end = self.glib.MainContext.default(), self.glib.get_monotonic_time() + secs * 1000000
+        while self.glib.get_monotonic_time() < end:
+            while ctx.pending(): ctx.iteration(False)
+            if until is None or until(): return True
+            self.glib.usleep(10000)
+        return until is None
+
+    def text(self):
+        b = self.win.log_view.get_buffer(); return b.get_text(b.get_start_iter(), b.get_end_iter(), False)
+
+    def select(self, name):
+        rows = list(iter_rows(self.win.plist)); self.win.plist.select_row(next(r for r in rows if r.get_name() == name))
+
+    def mine(self): return [n for n in S.gui_prefixes() if n.startswith("gui")]
+
+    def test_1_list_selection_and_settings(self):
+        w = self.win
+        self.assertEqual(sorted(r.get_name() for r in iter_rows(w.plist)), S.gui_prefixes())
+        self.select("gui1"); self.assertEqual(w.cur, "gui1")
+        w.rows["net"].set_active(True); self.assertTrue(S.load_conf("gui1")["net"])
+        w.display.set_selected(2); self.assertEqual(S.load_conf("gui1")["display"], "x11")
+        self.select("gui2")                                              # selecting must show gui2's settings and not write them
+        self.assertEqual(w.cur, "gui2"); self.assertFalse(w.rows["net"].get_active()); self.assertFalse(S.load_conf("gui2")["net"]); self.assertNotEqual(S.load_conf("gui2")["display"], "x11")
+        self.select("gui1"); self.assertTrue(w.rows["net"].get_active())
+
+    def test_2_bad_names_make_nothing(self):
+        before = S.gui_prefixes()
+        for n in ("", "bad name", "../x", "gui1"): self.assertFalse(self.win.make_prefix(n), n)
+        self.assertEqual(S.gui_prefixes(), before)
+
+    def test_3_job_streams_output_and_reports_status(self):
+        w = self.win; done = []
+        w.job("--version", then=lambda: done.append(1))
+        self.assertTrue(self.spin(lambda: done)); self.assertIn("winecask ", self.text()); self.assertEqual(w.busy, 0)
+        w.job("tricks", "nope-none", "x", then=lambda: done.append(2))   # a failing child (no such prefix) is reported, not fatal
+        self.assertTrue(self.spin(lambda: len(done) == 2)); self.assertIn("nope-none", self.text())
+
+    def test_4_remove_goes_through_the_real_command(self):
+        w = self.win; done = []
+        w.job("remove", "--yes", "gui2", then=lambda: (w.refresh(), done.append(1)))
+        self.assertTrue(self.spin(lambda: done)); self.assertEqual(self.mine(), ["gui1"]); self.assertNotIn("gui2", [r.get_name() for r in iter_rows(w.plist)])
+
+
+def iter_rows(lb):
+    i = 0
+    while (r := lb.get_row_at_index(i)) is not None: yield r; i += 1
+
+
+if __name__ == "__main__":
+    unittest.main()

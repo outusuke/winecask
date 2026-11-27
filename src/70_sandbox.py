@@ -1,0 +1,99 @@
+#| 70_sandbox: Turns a prefix, a profile and a command into the bubblewrap command line. Pure: nothing runs, nothing is read but the arguments.
+#| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
+
+# Run the program, then wait until Wine's own processes are gone: a launcher that starts the game and exits must not take the game with it.
+WRAP = '"$@"; rc=$?; [ -n "$WINESERVER" ] && [ -x "$WINESERVER" ] && "$WINESERVER" -w; exit $rc'
+SH = "/bin/sh"
+
+
+def passed_env(environ):
+    out = {}
+    for k in sorted(environ):
+        if k in ENV_DENY or "\n" in environ[k]: continue
+        if k in PASS_NAMES or k.startswith(PASS_PREFIXES): out[k] = environ[k]
+    return out
+
+
+def display_choice(cfg, host):
+    """-> (use wayland, use x11, notes). auto: Wayland if the session has it, X11 only when there is nothing else."""
+    d, notes = cfg["display"], []
+    wl = d in ("wayland", "both") or (d == "auto" and bool(host.get("wayland")))
+    x = d in ("x11", "both") or (d == "auto" and not wl)
+    if wl and not host.get("wayland"): notes.append("no Wayland session here; no window will show (winecask set NAME display x11)"); wl = False
+    if x and not host.get("x11"): notes.append("no X11 display here; no window will show"); x = False
+    return wl, x, notes
+
+
+def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait):
+    rt, home = host["rt"], host["home"]
+    path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    if runner_share: path = f"{runner_share}/bin:{path}"
+    env = {"HOME": home, "USER": host["user"], "LOGNAME": host["user"], "PATH": path, "XDG_RUNTIME_DIR": rt, "WINEPREFIX": f"{home}/.wine",
+           "WINECASK_ACTIVE": name, **host.get("env", {})}
+    if wl: env["WAYLAND_DISPLAY"] = host["wayland"][1]; env["XDG_SESSION_TYPE"] = "wayland"
+    if x: env["DISPLAY"] = host["x11"]["display"]; env["XDG_SESSION_TYPE"] = env.get("XDG_SESSION_TYPE", "x11")
+    if x and host["x11"].get("xauth"): env["XAUTHORITY"] = f"{rt}/xauth"
+    if cfg["sound"] and host.get("pulse"): env["PULSE_SERVER"] = f"unix:{rt}/pulse/native"
+    env.update(passed_env(environ))
+    env.setdefault("WINEDEBUG", WINE_DEBUG_DEFAULT)
+    ov = cfg["dll_overrides"] or environ.get("WINEDLLOVERRIDES", "") or DLL_OVERRIDES_DEFAULT
+    if "\n" not in ov: env["WINEDLLOVERRIDES"] = ov
+    if wine:
+        env["WINE"] = wine
+        ws = host.get("wineserver")
+        if ws and wait: env["WINESERVER"] = ws
+    env.update(dict(e.partition("=")[::2] for e in cfg["setenv"]))
+    return env
+
+
+def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, files=(), dirs=(), net=None, environ=None, seccomp_fd="FD", wait=True, bwrap="bwrap", seccomp=True):
+    """-> (argv, notes). command: the program and its arguments (wine ..., winetricks ..., or a shell). seccomp_fd: the number of the open filter file."""
+    p = PROFILES[profile]
+    environ = os.environ if environ is None else environ
+    home, rt = host["home"], host["rt"]
+    on = net if net is not None else (cfg["net"] if p["net"] == "conf" else p["net"])
+    wl, x, notes = display_choice(cfg, host)
+    a = [bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
+    if on: a.append("--share-net")
+    if host.get("disable_userns"): a += ["--unshare-user", "--disable-userns"]
+    if seccomp: a += ["--seccomp", str(seccomp_fd)]
+    a += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
+    a += ["--perms", "0700", "--dir", rt]
+    if not on: a += ["--tmpfs", "/sys/class/net"]                      # the host's network interface names stay unseen
+    if host.get("hide_sys"): a += ["--tmpfs", HIDE_SYS]
+    # The real home and the other places a user keeps things are replaced by empty directories.
+    for d in host.get("hide_dirs", []): a += ["--tmpfs", d]
+    parent = os.path.dirname(home)
+    a += ["--tmpfs", parent if parent != "/" else home]
+    a += ["--bind", private_home(name), home]
+    for f in host.get("hide_files", []): a += ["--ro-bind", "/dev/null", f]
+    for f in host.get("machine_id_files", []): a += ["--ro-bind", f"{prefix_root(name)}/machine-id", f]
+    # Devices.
+    if cfg["gpu"]:
+        if host.get("dri"): a += ["--dev-bind", "/dev/dri", "/dev/dri"]
+        for d in host.get("nvidia", []): a += ["--dev-bind", d, d]
+    if p["ntsync"] and host.get("ntsync"): a += ["--dev-bind", "/dev/ntsync", "/dev/ntsync"]
+    if p["input"]:
+        if host.get("input"): a += ["--dev-bind", "/dev/input", "/dev/input"]
+        if host.get("udev"): a += ["--ro-bind", "/run/udev", "/run/udev"]
+        if cfg["hidraw"]:
+            for d in host.get("hidraw", []): a += ["--dev-bind", d, d]
+        if cfg["usb"] and host.get("usb"): a += ["--dev-bind", "/dev/bus/usb", "/dev/bus/usb"]
+    # Sockets.
+    if wl: a += ["--ro-bind", host["wayland"][0], f"{rt}/{host['wayland'][1]}"]
+    if x:
+        a += ["--ro-bind", host["x11"]["socket"], host["x11"]["socket"]]
+        if host["x11"].get("xauth"): a += ["--ro-bind", host["x11"]["xauth"], f"{rt}/xauth"]
+        else: notes.append("X11 with no cookie of yours for this display: the program may be refused")
+    if cfg["sound"]:
+        if host.get("pipewire"): a += ["--ro-bind", host["pipewire"], f"{rt}/pipewire-0"]
+        if host.get("pulse"): a += ["--ro-bind", host["pulse"], f"{rt}/pulse/native"]
+    # Shared folders and files, last, so they land on top of the empty home.
+    ro = ([runner_share] if runner_share else []) + list(cfg["share_ro"]) + list(files) + list(dirs)
+    for r in dedupe(ro): a += ["--ro-bind", r, r]
+    for r in cfg["share"]: a += ["--bind", r, r]
+    env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait)
+    for k in sorted(env): a += ["--setenv", k, env[k]]
+    a += ["--chdir", home, "--"]
+    a += ([SH, "-c", WRAP, "winecask"] if wait else []) + list(command)
+    return a, notes

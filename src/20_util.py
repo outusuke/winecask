@@ -1,0 +1,52 @@
+#| 20_util: Messages, name rules, small helpers. No Wine or bubblewrap knowledge.
+#| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
+
+def die(msg, code=1):
+    print(f"winecask: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def warn(msg):
+    print(f"winecask: {msg}", file=sys.stderr)
+
+
+def name_ok(n):
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,47}", n))
+
+
+def check_name(n):
+    if not name_ok(n): die(f"'{n}' is not a usable name (letters, digits, . _ - ; at most 48 characters, no leading symbol)")
+    return n
+
+
+def parse_bool(v):
+    v = v.strip().lower()
+    return True if v in ("1", "true", "yes", "on") else False if v in ("0", "false", "no", "off") else None
+
+
+def tilde(p):
+    return "~/" + p[len(HOME) + 1:] if p.startswith(HOME + "/") else p
+
+
+def dedupe(xs):
+    seen, out = set(), []
+    for x in xs:
+        if x not in seen: seen.add(x); out.append(x)
+    return out
+
+
+def parse_args(args, bools=(), values=()):
+    """Leading flags only (up to '--' or the first word). Returns ({flag: True | value}, rest)."""
+    a, o = list(args), {}
+    while a and a[0].startswith("-"):
+        f = a.pop(0)
+        if f == "--": break
+        k, eq, v = f.partition("=")
+        if f in bools: o[f] = True
+        elif k in values:
+            if not eq:
+                if not a: die(f"{k} needs a value")
+                v = a.pop(0)
+            o[k] = v
+        else: die(f"unknown option {f}")
+    return o, a

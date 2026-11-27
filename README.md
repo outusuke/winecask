@@ -1,0 +1,56 @@
+# winecask
+
+Run Windows programs with Wine inside a [bubblewrap](https://github.com/containers/bubblewrap) sandbox. Each program gets its own private home and Wine prefix. One Python file; needs `bwrap` and a Wine.
+
+```
+winecask create witcher
+winecask install witcher ~/Downloads/setup.exe   # offline; only that file is visible
+winecask tricks witcher vcrun2022 corefonts      # winetricks, with network
+winecask run witcher 'C:\Games\Witcher\witcher.exe'
+winecask gui
+```
+
+`winecask --help` lists every command. `winecask show NAME` prints a prefix's settings and the exact bubblewrap command.
+
+## Sandbox
+
+- Your home is replaced by an empty one per prefix (`~/.local/share/winecask/prefixes/NAME/home`). `/mnt`, `/media`, `/srv`, `/root`, logs and secrets like `/etc/shadow` are blanked; the rest of the system is read-only.
+- Own machine id, a clean environment, and a built-in syscall filter. No user namespaces inside.
+- No network unless the prefix or `--net` allows it.
+- Only your display's X11 cookie is passed, not `.Xauthority`.
+- Extra access is opt-in per prefix: `share` / `share_ro` folders, `hidraw`, `usb`, `allow_syscall`. `winecask show` lists it.
+
+`install` gets no controllers and no network, `tricks` gets network and no controllers, `run` gets controllers and the prefix's `net` setting.
+
+## Settings
+
+`winecask set NAME KEY VALUE` writes `~/.config/winecask/NAME.conf`. Keys: `runner`, `net`, `gpu`, `sound`, `display`, `hidraw`, `usb`, `compat32`, `dxvk`, `vkd3d`, `sync`, `winedebug`, `winver`, `workdir`, `pre_launch`, `dll_overrides`, `share`, `share_ro`, `allow_syscall`, `setenv`. List keys take `-value` to remove.
+
+Other commands: `env` (per-prefix variables), `program` and `launch` (saved programs), `fonts` (copy host fonts into the prefix; many apps ignore system fonts), `runner add` (unpack a Wine build), `desktop` (open .exe/.msi with a prefix), `doctor` (check bubblewrap, ntsync, GPU, sound, display).
+
+## GUI
+
+`winecask gui` needs GTK 4 and libadwaita 1.5 (Fedora: `sudo dnf install python3-gobject gtk4 libadwaita`). Per prefix: run and install programs (or drop a file on the window), winetricks dependencies, fonts, settings, shared folders and sandbox switches.
+
+## Install
+
+```
+sudo install -m755 winecask /usr/local/bin/
+```
+
+Needs Python 3.8+, `bubblewrap` and a Wine; `winetricks` is optional.
+
+## Limits
+
+- No D-Bus, so no portals or file chooser from inside; put needed folders in `share`.
+- Wayland access is all-or-nothing; X11 clients are not isolated from each other.
+- No Steam, Proton or anti-cheat games.
+- DXVK and VKD3D are untested (the development machine has no Vulkan GPU).
+
+This limits what a careless installer or game can reach. It is not a guarantee against determined malware, so don't run programs you know are malicious.
+
+## Develop
+
+`winecask` is generated from `src/`: edit the fragments, run `python3 build.py`, commit both. `python3 build.py --check` runs in CI. Tests: `python3 test_winecask.py`; the GUI tests need `xvfb-run -a env GSK_RENDERER=cairo`.
+
+GPL-3.0-or-later.

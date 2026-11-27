@@ -1,0 +1,85 @@
+#| 60_host: Looks at the machine: which sockets and devices exist, who the user is. The only part, besides running things, that touches the system.
+#| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
+
+FAMILY_LOCAL, FAMILY_WILD = 256, 65535
+
+
+def read_xauth(data):
+    """Entries of an Xauthority file as (family, address, number, name, cookie). A damaged tail is dropped."""
+    out, i = [], 0
+    try:
+        while i + 2 <= len(data):
+            fam = int.from_bytes(data[i:i + 2], "big"); i += 2
+            parts = []
+            for _ in range(4):
+                n = int.from_bytes(data[i:i + 2], "big"); i += 2
+                if i + n > len(data): raise IndexError
+                parts.append(data[i:i + n]); i += n
+            out.append((fam, *parts))
+    except IndexError:
+        pass
+    return out
+
+
+def scoped_xauth(data, number):
+    """Only the cookies for display `number` (bytes), in Xauthority format; b'' if there are none. The rest of your cookies stay out of the sandbox."""
+    out = b""
+    for fam, addr, num, name, cookie in read_xauth(data):
+        if num == number and fam in (FAMILY_LOCAL, FAMILY_WILD):
+            out += fam.to_bytes(2, "big") + b"".join(len(p).to_bytes(2, "big") + p for p in (addr, num, name, cookie))
+    return out
+
+
+def bwrap_features():
+    """(path or None, version text, whether this bubblewrap knows --disable-userns)."""
+    b = os.environ.get("WINECASK_BWRAP") or shutil.which("bwrap")
+    if not b: return None, "", False
+    try:
+        v = subprocess.run([b, "--version"], capture_output=True, text=True).stdout.strip()
+        h = subprocess.run([b, "--help"], capture_output=True, text=True)
+        return b, v, "--disable-userns" in (h.stdout + h.stderr)
+    except OSError:
+        return None, "", False
+
+
+def host_info(environ=None, xauth_dest=None):
+    """Everything the sandbox builder needs to know about this machine, as a plain dict (tests make their own). xauth_dest: where to write the scoped X cookie."""
+    env = os.environ if environ is None else environ
+    uid = os.getuid()
+    rt = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    h = {"uid": uid, "gid": os.getgid(), "user": env.get("USER") or env.get("LOGNAME") or "user", "home": HOME, "rt": rt, "machine": platform.machine(), "env": {}}
+    h["env"] = {k: env[k] for k in ENV_KEEP if k in env and "\n" not in env[k]}
+    wd = env.get("WAYLAND_DISPLAY", "")
+    wp = wd if wd.startswith("/") else f"{rt}/{wd}"
+    h["wayland"] = (wp, os.path.basename(wp)) if wd and os.path.exists(wp) else None
+    m = re.fullmatch(r":(\d+)(\.\d+)?", env.get("DISPLAY", ""))
+    xs = f"/tmp/.X11-unix/X{m.group(1)}" if m else None
+    h["x11"] = None
+    if xs and os.path.exists(xs):
+        h["x11"] = {"display": f":{m.group(1)}", "socket": xs, "xauth": None}
+        xa = env.get("XAUTHORITY") or f"{HOME}/.Xauthority"
+        if xauth_dest and os.path.isfile(xa):
+            try:
+                with open(xa, "rb") as f: cookies = scoped_xauth(f.read(), m.group(1).encode())
+            except OSError:
+                cookies = b""
+            if cookies:
+                os.makedirs(os.path.dirname(xauth_dest), mode=0o700, exist_ok=True)
+                fd = os.open(xauth_dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as f: f.write(cookies)
+                h["x11"]["xauth"] = xauth_dest
+    h["pipewire"] = f"{rt}/pipewire-0" if os.path.exists(f"{rt}/pipewire-0") else None
+    h["pulse"] = f"{rt}/pulse/native" if os.path.exists(f"{rt}/pulse/native") else None
+    h["dri"] = os.path.isdir("/dev/dri")
+    h["nvidia"] = sorted(glob.glob("/dev/nvidia*"))
+    h["ntsync"] = os.path.exists("/dev/ntsync")
+    h["input"] = os.path.isdir("/dev/input")
+    h["udev"] = os.path.isdir("/run/udev")
+    h["hidraw"] = sorted(glob.glob("/dev/hidraw*"))
+    h["usb"] = os.path.isdir("/dev/bus/usb")
+    h["hide_dirs"] = [d for d in HIDE_DIRS if os.path.isdir(d) and not os.path.islink(d) and not HOME.startswith(d + "/") and d != HOME]
+    h["hide_files"] = sorted({f for p in HIDE_FILES for f in glob.glob(p) if os.path.isfile(f)})
+    h["hide_sys"] = os.path.isdir(HIDE_SYS)
+    h["machine_id_files"] = [p for p in ("/etc/machine-id", "/var/lib/dbus/machine-id") if os.path.isfile(p) and not os.path.islink(p)]
+    h["disable_userns"] = bwrap_features()[2]
+    return h

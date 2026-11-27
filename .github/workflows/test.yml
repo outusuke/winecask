@@ -1,0 +1,28 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.13"]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: bubblewrap and kernel headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap linux-libc-dev
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: python3 -m pip install pyflakes
+      - name: winecask is exactly what src/ builds (and the layer rule holds)
+        run: python3 build.py --check
+      - name: Lint
+        run: python3 -m pyflakes winecask test_winecask.py build.py
+      - name: Tests (including real sandboxes)
+        run: python3 test_winecask.py -v

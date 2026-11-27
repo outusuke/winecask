@@ -1,0 +1,253 @@
+#| 85_commands: The winecask commands. Each takes the arguments after its name.
+#| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
+
+def need_bwrap():
+    b = bwrap_features()[0]
+    if not b: die("bubblewrap not found: install it (package bubblewrap), or set WINECASK_BWRAP; winecask doctor checks the rest")
+    return b
+
+
+def need_wine(cfg):
+    wine, share = resolve_runner(cfg["runner"])
+    if not wine:
+        die(f"runner '{cfg['runner']}' not found (winecask runner list)" if cfg["runner"] else "no wine on PATH: install one, or winecask runner add ARCHIVE and winecask set NAME runner RUNNER")
+    return wine, share
+
+
+def ensure_prefix(name):
+    """The private home and the machine id this prefix shows instead of the host's."""
+    os.makedirs(private_home(name), mode=0o700, exist_ok=True)
+    mid = f"{prefix_root(name)}/machine-id"
+    if not os.path.exists(mid): write_atomic(mid, os.urandom(16).hex() + "\n", 0o444)
+
+
+def xauth_path(name):
+    """Where the scoped X cookie is written on the host: the runtime dir, or a private folder of ours where there is no usable one (containers, plain SSH logins)."""
+    rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return f"{rt if os.access(rt, os.W_OK) else DATA + '/run'}/winecask-{name}.xauth"
+
+
+def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=(), dirs=(), wait=True):
+    """Build the bubblewrap command for the prefix and run it (or print it for --dry-run). Returns the exit status."""
+    if os.environ.get("WINECASK_ACTIVE"): die("already inside an winecask sandbox")
+    dry = o.get("--dry-run")
+    if os.geteuid() == 0 and not dry: die("won't run as root: Wine and the sandbox are meant for a normal user")
+    bwrap = need_bwrap() if not dry else (bwrap_features()[0] or "bwrap")
+    xauth = None if dry else xauth_path(name)
+    host = host_info(xauth_dest=xauth)
+    host["wineserver"] = wineserver_for(wine) if wine else None
+    net = True if o.get("--net") else False if o.get("--no-net") else None
+    prog = seccomp_program(host["machine"], cfg["allow_syscall"], cfg["compat32"])
+    if prog is None: die(f"no system-call filter for {host['machine']}; refusing to run unfiltered")
+    if not dry: ensure_prefix(name)
+    argv, notes = sandbox(name, cfg, profile, command, host=host, wine=wine, runner_share=share, files=files, dirs=dirs, net=net, wait=wait and not o.get("--no-wait"), bwrap=bwrap)
+    for n in notes: warn(n)
+    if dry:
+        print(shlex.join(argv)); return 0
+    f = seccomp_file(prog)
+    argv[argv.index("--seccomp") + 1] = str(f.fileno())
+    try:
+        p = subprocess.Popen(argv, pass_fds=[f.fileno()])
+        try: return p.wait()
+        except KeyboardInterrupt:
+            p.terminate(); return p.wait()
+    finally:
+        f.close()
+        if xauth and os.path.exists(xauth): os.unlink(xauth)
+
+
+def wine_command(arg):
+    """What Wine is asked to run for ARG -> (arguments after the wine binary, host file to share or None).
+    A file on disk is run by its kind; anything else is a Windows command name (winecfg, notepad, explorer)."""
+    if "/" in arg or os.path.isfile(arg):
+        if not os.path.isfile(arg): die(f"no such file: {arg}")
+        p = os.path.abspath(arg)
+        ext = os.path.splitext(p)[1].lower()
+        if ext == ".msi": return ["msiexec", "/i", p], p
+        if ext == ".lnk": return ["start", "/unix", p], p
+        return [p], p
+    return [arg], None
+
+
+def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
+    cfg = cfg or load_conf(name)
+    wine, share = need_wine(cfg)
+    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs)
+
+
+def target_shares(arg, dir_share):
+    cmd, f = wine_command(arg)
+    return cmd, ([f] if f else []), ([os.path.dirname(f)] if f and dir_share else [])
+
+
+def cmd_create(a):
+    o, a = parse_args(a, ("--no-init", "--dry-run"), ("--runner",))
+    if len(a) != 1: die("usage: winecask create [--runner R] [--no-init] NAME")
+    name = check_name(a[0])
+    if os.path.exists(conf_path(name)): die(f"'{name}' exists (winecask show {name})")
+    cfg = default_conf(); cfg["runner"] = o.get("--runner", "")
+    wine, _ = need_wine(cfg)
+    if not o.get("--dry-run"): save_conf(name, cfg); ensure_prefix(name)
+    print(f"{name}: wine {wine}, prefix {tilde(private_home(name))}/.wine" + ("" if o.get("--dry-run") else f", settings {tilde(conf_path(name))}"))
+    if o.get("--no-init"): return
+    rc = prefix_run(name, "install", ["wineboot", "-u"], o, cfg=cfg)      # make the prefix now, offline, so the first real run isn't slow and silent
+    if rc: warn(f"wineboot ended with status {rc}; the prefix may still be fine (winecask run {name} winecfg)")
+
+
+def cmd_run(a):
+    o, a = parse_args(a, ("--net", "--no-net", "--dry-run", "--dir", "--no-wait"))
+    if len(a) < 2: die("usage: winecask run [--net|--no-net] [--dir] [--no-wait] NAME PROGRAM.exe|COMMAND [args]")
+    name = check_name(a[0])
+    cmd, files, dirs = target_shares(a[1], o.get("--dir"))
+    sys.exit(prefix_run(name, "run", cmd + a[2:], o, files, dirs))
+
+
+def cmd_install(a):
+    o, a = parse_args(a, ("--net", "--dry-run", "--dir", "--no-wait"))
+    if len(a) < 2: die("usage: winecask install [--net] [--dir] NAME SETUP.exe|.msi [args]")
+    name = check_name(a[0])
+    if not os.path.isfile(a[1]): die(f"no such file: {a[1]}")
+    cmd, files, dirs = target_shares(a[1], o.get("--dir"))
+    if dirs: warn(f"sharing the whole folder {dirs[0]} read-only with the installer")
+    sys.exit(prefix_run(name, "install", cmd + a[2:], o, files, dirs))
+
+
+def cmd_tricks(a):
+    o, a = parse_args(a, ("--dry-run",))
+    if len(a) < 2: die("usage: winecask tricks NAME VERB...   (winetricks verbs, e.g. vcrun2022 corefonts)")
+    name = check_name(a[0])
+    wt = shutil.which("winetricks")
+    if not wt: die("winetricks not found: install it (it is a script), then try again")
+    cfg = load_conf(name)
+    wine, share = need_wine(cfg)
+    sys.exit(run_sandbox(name, cfg, "tricks", [wt] + a[1:], o, wine=wine, share=share))
+
+
+DESKTOP_MIMES = "application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/vnd.microsoft.portable-executable;"
+
+
+def desktop_dir():
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "applications")
+
+
+def desktop_quote(s):
+    """One Exec argument per the Desktop Entry spec (reserved chars -> double quotes, then backslash escapes)."""
+    s = s.replace("%", "%%")
+    if not s or any(c in s for c in ' \t\n"\'\\><~|&;$*?#()`'):
+        s = '"' + "".join("\\" + c if c in '"`$\\' else c for c in s) + '"'
+    return s
+
+
+def desktop_text(name, script):
+    ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} run {desktop_quote(name)} %f".replace("\\", "\\\\")   # the key's own string escaping
+    return (f"[Desktop Entry]\nType=Application\nName=winecask: {name}\nComment=Run Windows programs in the {name} sandbox\n"
+            f"Exec={ex}\nTerminal=false\nNoDisplay=true\nCategories=Wine;\nMimeType={DESKTOP_MIMES}\nStartupNotify=true\n")
+
+
+def cmd_desktop(a):
+    o, a = parse_args(a, ("--remove", "--default", "--dry-run"))
+    if len(a) != 1: die("usage: winecask desktop [--default] [--remove] [--dry-run] NAME   (menu entry that opens .exe/.msi in the prefix)")
+    name = check_name(a[0])
+    if not os.path.exists(conf_path(name)): die(f"no prefix '{name}' (winecask create {name})")
+    path = os.path.join(desktop_dir(), f"winecask-{name}.desktop")
+    if o.get("--remove"):
+        if os.path.exists(path): os.unlink(path); print(f"removed {tilde(path)}")
+        if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+        return
+    text = desktop_text(name, os.path.realpath(__file__))
+    if o.get("--dry-run"): print(f"# {path}\n{text}", end=""); return
+    os.makedirs(desktop_dir(), exist_ok=True)
+    write_atomic(path, text)
+    print(f"wrote {tilde(path)}")
+    if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+    if o.get("--default"):
+        if not shutil.which("xdg-mime"): warn("xdg-mime not found: set the default app for .exe in your file manager")
+        else:
+            for m in DESKTOP_MIMES.strip(";").split(";"): subprocess.run(["xdg-mime", "default", os.path.basename(path), m], check=False)
+            print(f".exe/.msi now open with {name}")
+    else: print(f"to make double-click use it: winecask desktop --default {name}")
+
+
+def cmd_shell(a):
+    o, a = parse_args(a, ("--dry-run", "--net"), ("--profile",))
+    if len(a) != 1: die("usage: winecask shell [--profile install|run|tricks] [--net] NAME   (a shell inside the sandbox, to look around)")
+    name = check_name(a[0])
+    profile = o.get("--profile", "run")
+    if profile not in PROFILES: die(f"profile: one of {', '.join(PROFILES)}")
+    cfg = load_conf(name)
+    wine, share = resolve_runner(cfg["runner"])
+    sys.exit(run_sandbox(name, cfg, profile, [SH], o, wine=wine, share=share, wait=False))
+
+
+def cmd_set(a):
+    if len(a) < 3: die("usage: winecask set NAME KEY VALUE   (winecask show NAME lists the keys)")
+    name = check_name(a[0])
+    cfg = load_conf(name)
+    err = set_value(cfg, a[1], " ".join(a[2:]))
+    if err: die(err)
+    if a[1] in ("share", "share_ro") and not a[2].startswith("-") and not os.path.isdir(os.path.expanduser(a[2])): warn(f"{a[2]} does not exist (yet); bubblewrap fails while a shared folder is missing")
+    if a[1] == "hidraw" and cfg["hidraw"]: warn("hidraw=1 also lets this prefix read every raw keyboard and mouse; use it only for games you trust")
+    save_conf(name, cfg)
+
+
+def cmd_show(a):
+    o, a = parse_args(a, (), ("--profile",))
+    if len(a) != 1: die("usage: winecask show [--profile install|run|tricks] NAME")
+    name = check_name(a[0])
+    cfg = load_conf(name)
+    profile = o.get("--profile", "run")
+    if profile not in PROFILES: die(f"profile: one of {', '.join(PROFILES)}")
+    wine, share = resolve_runner(cfg["runner"])
+    print(f"{name}  private home {tilde(private_home(name))}")
+    print(f"  runner         {cfg['runner'] or '(wine from PATH)'} -> {wine or 'NOT FOUND'}")
+    for k in SCALARS: print(f"  {k:<14} {int(cfg[k])}")
+    for k in TEXTS:
+        if k != "runner" and cfg[k]: print(f"  {k:<14} {cfg[k]}")
+    for k in LISTS:
+        for v in cfg[k]: print(f"  {k:<14} {v}")
+    host = host_info(); host["wineserver"] = wineserver_for(wine) if wine else None
+    argv, notes = sandbox(name, cfg, profile, [wine or "wine", "WINE-ARGS"], host=host, wine=wine, runner_share=share)
+    print(f"\nprofile {profile}: {PROFILES[profile]['doc']}")
+    print(shlex.join(argv))
+    for n in notes: warn(n)
+
+
+def cmd_list(a):
+    try: names = sorted(f[:-5] for f in os.listdir(CONF) if f.endswith(".conf"))
+    except OSError: names = []
+    if not names: print("no prefixes yet: winecask create NAME"); return
+    for n in names:
+        cfg = parse_conf(conf_path(n))
+        print(f"{n:<20} {'prefix ready' if os.path.isdir(private_home(n) + '/.wine') else 'prefix not made yet':<20} runner {cfg['runner'] or '(PATH)'}")
+
+
+def confirm(q, yes):
+    if yes: return True
+    try: return input(f"{q} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError: return False
+
+
+def cmd_reset(a):
+    o, a = parse_args(a, ("--yes",))
+    if len(a) != 1: die("usage: winecask reset [--yes] NAME   (deletes the Wine prefix and everything the program saved in its private home; settings stay)")
+    name = check_name(a[0]); load_conf(name)
+    if not confirm(f"delete everything in {tilde(private_home(name))}?", o.get("--yes")): die("not deleted")
+    shutil.rmtree(private_home(name), ignore_errors=True)
+
+
+def cmd_remove(a):
+    o, a = parse_args(a, ("--yes",))
+    if len(a) != 1: die("usage: winecask remove [--yes] NAME   (reset, then forget the prefix and its settings)")
+    name = check_name(a[0]); load_conf(name)
+    if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name}?", o.get("--yes")): die("not deleted")
+    shutil.rmtree(prefix_root(name), ignore_errors=True)
+    os.unlink(conf_path(name))
+    print(f"removed {name}")
+
+
+def cmd_runner(a):
+    if a[:1] == ["list"] or not a:
+        rn = list_runners()
+        print("\n".join(rn) if rn else "no runners: winecask runner add wine-X.tar.xz [NAME]")
+    elif a[0] == "add" and 2 <= len(a) <= 3: print(runner_add(a[1], a[2] if len(a) == 3 else None))
+    else: die("usage: winecask runner list | winecask runner add ARCHIVE [NAME]")
