@@ -4,7 +4,7 @@
 USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settings, a private home, a Wine prefix
 winecask run [--net|--no-net] [--dir] NAME EXE   play: controllers on, network as the prefix's net setting says
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
-winecask tricks NAME VERB...                     winetricks, with network
+winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
 winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler (opens files with 'run NAME')
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
@@ -21,6 +21,7 @@ COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "install": cmd_install, "
 
 TRICKS_HELP = """
 winetricks runs inside the sandbox with network on, on the prefix NAME. Verbs after NAME go to winetricks unchanged.
+  winecask tricks NAME                         open the winetricks window (needs zenity or kdialog)
   winecask tricks NAME vcrun2022 corefonts     install runtimes/fonts
   winecask tricks NAME list-installed          what is already there
   winecask tricks NAME list                    categories (winetricks's own list)

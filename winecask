@@ -678,6 +678,15 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
         if xauth and os.path.exists(xauth): os.unlink(xauth)
 
 
+WIN_EXTS = (".exe", ".msi", ".lnk", ".bat", ".cmd", ".com")
+
+
+def is_pe(path):
+    try:
+        with open(path, "rb") as f: return f.read(2) == b"MZ"
+    except OSError: return False
+
+
 def wine_command(arg):
     """What Wine is asked to run for ARG -> (arguments after the wine binary, host file to share or None).
     A file on disk is run by its kind; anything else is a Windows command name (winecfg, notepad, explorer)."""
@@ -685,6 +694,7 @@ def wine_command(arg):
         if not os.path.isfile(arg): die(f"no such file: {arg}")
         p = os.path.abspath(arg)
         ext = os.path.splitext(p)[1].lower()
+        if ext not in WIN_EXTS and not is_pe(p): die(f"{arg} is not a Windows program (no MZ header); Linux binaries run outside Wine")
         if ext == ".msi": return ["msiexec", "/i", p], p
         if ext == ".lnk": return ["start", "/unix", p], p
         return [p], p
@@ -736,10 +746,11 @@ def cmd_install(a):
 
 def cmd_tricks(a):
     o, a = parse_args(a, ("--dry-run",))
-    if len(a) < 2: die("usage: winecask tricks NAME VERB...   (winetricks verbs, e.g. vcrun2022 corefonts)")
+    if not a: die("usage: winecask tricks NAME [VERB...]   (e.g. vcrun2022 corefonts; no verb opens the winetricks window)")
     name = check_name(a[0])
     wt = shutil.which("winetricks")
     if not wt: die("winetricks not found: install it (it is a script), then try again")
+    if len(a) == 1 and not (shutil.which("zenity") or shutil.which("kdialog")): die("the winetricks window needs zenity or kdialog installed")
     cfg = load_conf(name)
     wine, share = need_wine(cfg)
     sys.exit(run_sandbox(name, cfg, "tricks", [wt] + a[1:], o, wine=wine, share=share))
@@ -936,6 +947,7 @@ def gui_load():
             self.action_row(g, "Install a program", "Offline, and only that file is visible", "Choose…", lambda: self.pick("Choose a setup file", lambda p: self.job("install", self.cur, p)))
             self.tricks = Adw.EntryRow(title="Winetricks verbs, uses the network (e.g. vcrun2022 corefonts)", show_apply_button=True)
             self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
+            self.action_row(g, "Winetricks window", "Pick runtimes and fonts to install; uses the network", "Open", lambda: self.job("tricks", self.cur))
             self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
             self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
             g = Adw.PreferencesGroup(title="Tools"); page.add(g)
@@ -1063,7 +1075,7 @@ def cmd_gui(a):
 USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settings, a private home, a Wine prefix
 winecask run [--net|--no-net] [--dir] NAME EXE   play: controllers on, network as the prefix's net setting says
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
-winecask tricks NAME VERB...                     winetricks, with network
+winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
 winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler (opens files with 'run NAME')
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
@@ -1080,6 +1092,7 @@ COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "install": cmd_install, "
 
 TRICKS_HELP = """
 winetricks runs inside the sandbox with network on, on the prefix NAME. Verbs after NAME go to winetricks unchanged.
+  winecask tricks NAME                         open the winetricks window (needs zenity or kdialog)
   winecask tricks NAME vcrun2022 corefonts     install runtimes/fonts
   winecask tricks NAME list-installed          what is already there
   winecask tricks NAME list                    categories (winetricks's own list)

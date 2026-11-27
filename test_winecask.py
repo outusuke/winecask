@@ -273,6 +273,14 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(S.wine_command(f"{d}/b.msi")[0][:2], ["msiexec", "/i"]); self.assertEqual(S.wine_command(f"{d}/c.lnk")[0][:2], ["start", "/unix"])
         self.assertEqual(S.wine_command("winecfg"), (["winecfg"], None)); self.assertEqual(quiet(S.wine_command, f"{d}/missing.exe")[0], 1)
 
+    def test_wine_command_extensionless(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        with open(f"{d}/elf", "wb") as f: f.write(b"\x7fELF")
+        with open(f"{d}/pe", "wb") as f: f.write(b"MZ\x90")
+        code, _, err = quiet(S.wine_command, f"{d}/elf")
+        self.assertEqual(code, 1); self.assertIn("not a Windows program", err)
+        self.assertEqual(S.wine_command(f"{d}/pe")[0], [f"{d}/pe"])
+
 
 class Runners(unittest.TestCase):
     def test_resolve(self):
@@ -330,6 +338,18 @@ class Commands(unittest.TestCase):
         self.assertEqual(code, 0); self.assertTrue(out.strip().endswith(f"{self.w} {exe} -windowed"), out); self.assertIn(f"--ro-bind {exe} {exe}", out)
         code, out, _ = quiet(S.cmd_install, ["--dry-run", "t3", exe])
         self.assertNotIn("/dev/input", out)
+
+    def test_tricks_without_verbs_opens_the_window(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t4"])
+        bin_ = tempfile.mkdtemp(dir=TMP)
+        for n in ("winetricks", "zenity"):
+            with open(f"{bin_}/{n}", "w") as f: f.write("#!/bin/sh\n")
+            os.chmod(f"{bin_}/{n}", 0o755)
+        old = os.environ["PATH"]; os.environ["PATH"] = f"{bin_}:{old}"
+        try: code, out, _ = quiet(S.cmd_tricks, ["--dry-run", "t4"])
+        finally: os.environ["PATH"] = old
+        self.assertEqual(code, 0); self.assertTrue(out.strip().endswith(f"{bin_}/winetricks"), out)
+        self.assertEqual(quiet(S.cmd_tricks, [])[0], 1)
 
     def test_unknown_prefix_and_bad_name(self):
         self.assertEqual(quiet(S.cmd_run, ["--dry-run", "nope", "winecfg"])[0], 1); self.assertEqual(quiet(S.cmd_run, ["../x", "winecfg"])[0], 1)

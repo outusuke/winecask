@@ -62,6 +62,7 @@ def gui_load():
             self.action_row(g, "Install a program", "Offline, and only that file is visible", "Choose…", lambda: self.pick("Choose a setup file", lambda p: self.job("install", self.cur, p)))
             self.tricks = Adw.EntryRow(title="Winetricks verbs, uses the network (e.g. vcrun2022 corefonts)", show_apply_button=True)
             self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
+            self.action_row(g, "Winetricks window", "Pick runtimes and fonts to install; uses the network", "Open", lambda: self.job("tricks", self.cur))
             self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
             self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
             g = Adw.PreferencesGroup(title="Tools"); page.add(g)

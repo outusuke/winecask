@@ -56,6 +56,15 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
         if xauth and os.path.exists(xauth): os.unlink(xauth)
 
 
+WIN_EXTS = (".exe", ".msi", ".lnk", ".bat", ".cmd", ".com")
+
+
+def is_pe(path):
+    try:
+        with open(path, "rb") as f: return f.read(2) == b"MZ"
+    except OSError: return False
+
+
 def wine_command(arg):
     """What Wine is asked to run for ARG -> (arguments after the wine binary, host file to share or None).
     A file on disk is run by its kind; anything else is a Windows command name (winecfg, notepad, explorer)."""
@@ -63,6 +72,7 @@ def wine_command(arg):
         if not os.path.isfile(arg): die(f"no such file: {arg}")
         p = os.path.abspath(arg)
         ext = os.path.splitext(p)[1].lower()
+        if ext not in WIN_EXTS and not is_pe(p): die(f"{arg} is not a Windows program (no MZ header); Linux binaries run outside Wine")
         if ext == ".msi": return ["msiexec", "/i", p], p
         if ext == ".lnk": return ["start", "/unix", p], p
         return [p], p
@@ -114,10 +124,11 @@ def cmd_install(a):
 
 def cmd_tricks(a):
     o, a = parse_args(a, ("--dry-run",))
-    if len(a) < 2: die("usage: winecask tricks NAME VERB...   (winetricks verbs, e.g. vcrun2022 corefonts)")
+    if not a: die("usage: winecask tricks NAME [VERB...]   (e.g. vcrun2022 corefonts; no verb opens the winetricks window)")
     name = check_name(a[0])
     wt = shutil.which("winetricks")
     if not wt: die("winetricks not found: install it (it is a script), then try again")
+    if len(a) == 1 and not (shutil.which("zenity") or shutil.which("kdialog")): die("the winetricks window needs zenity or kdialog installed")
     cfg = load_conf(name)
     wine, share = need_wine(cfg)
     sys.exit(run_sandbox(name, cfg, "tricks", [wt] + a[1:], o, wine=wine, share=share))
