@@ -407,10 +407,10 @@ def read_xauth(data):
 
 
 def scoped_xauth(data, number):
-    """Only the cookies for display `number` (bytes), in Xauthority format; b'' if there are none. The rest of your cookies stay out of the sandbox."""
+    """Only the cookies for display `number` (bytes; an entry with no number fits any display, as Mutter writes them), in Xauthority format; b'' if there are none. The rest of your cookies stay out of the sandbox."""
     out = b""
     for fam, addr, num, name, cookie in read_xauth(data):
-        if num == number and fam in (FAMILY_LOCAL, FAMILY_WILD):
+        if num in (number, b"") and fam in (FAMILY_LOCAL, FAMILY_WILD):
             out += fam.to_bytes(2, "big") + b"".join(len(p).to_bytes(2, "big") + p for p in (addr, num, name, cookie))
     return out
 

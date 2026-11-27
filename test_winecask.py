@@ -159,6 +159,10 @@ class Xauth(unittest.TestCase):
         self.assertEqual(S.scoped_xauth(mine + other + wild + tcp, b"0"), mine + wild)
         self.assertEqual(S.scoped_xauth(other, b"0"), b"")
 
+    def test_entry_without_a_display_number_fits_any_display(self):
+        e = self.entry(256, b"fedora", b"", b"MIT-MAGIC-COOKIE-1", b"\x01" * 16)
+        self.assertEqual(S.scoped_xauth(e, b"0"), e)
+
     def test_damaged_tail_is_dropped(self):
         e = self.entry(256, b"h", b"0", b"M", b"c" * 16)
         self.assertEqual(S.scoped_xauth(e + e[:-5], b"0"), e)
