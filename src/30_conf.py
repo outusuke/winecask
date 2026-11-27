@@ -15,7 +15,7 @@ def private_home(name):
 
 
 def default_conf():
-    return {**SCALARS, **{k: TEXT_DEFAULTS.get(k, "") for k in TEXTS}, **{k: [] for k in LISTS}}
+    return {**SCALARS, **{k: TEXT_DEFAULTS.get(k, "") for k in TEXTS}, **{k: [] for k in LISTS}, "programs": {}}
 
 
 def path_ok(p):
@@ -54,6 +54,10 @@ def parse_conf(path):
             e = list_error(k, v)
             if e: warn(f"{at}: {k}={v} {e}, ignored")
             elif v not in cfg[k]: cfg[k].append(v)
+        elif k.startswith("program.") and "." in k[8:]:
+            prog, _, field = k[8:].rpartition(".")
+            e = set_program(cfg, prog, field, v)
+            if e: warn(f"{at}: {k}={v} {e}, ignored")
         elif k in SCALARS:
             b = parse_bool(v)
             if b is None: warn(f"{at}: {k}={v} is not 0 or 1, ignored")
@@ -63,6 +67,8 @@ def parse_conf(path):
             else: warn(f"{at}: {k}={v} is not valid, ignored")
         else:
             warn(f"{at}: ignoring unknown setting '{k}'")
+    for prog in [p for p, v in cfg["programs"].items() if not v["exe"]]:
+        warn(f"{path}: program {prog} has no exe, ignored"); del cfg["programs"][prog]
     return cfg
 
 
@@ -71,6 +77,9 @@ def render_conf(name, cfg):
     out += [f"{k}={int(cfg[k])}" for k in SCALARS]
     out += [f"{k}={cfg[k]}" for k in TEXTS if cfg[k] and cfg[k] != TEXT_DEFAULTS.get(k)]
     out += [f"{k}={v}" for k in LISTS for v in cfg[k]]
+    for n, p in cfg["programs"].items():
+        out += [f"program.{n}.{k}={p[k]}" for k in PROGRAM_TEXTS if p[k]]
+        out += [f"program.{n}.env={v}" for v in p["env"]]
     return "\n".join(out) + "\n"
 
 
@@ -103,7 +112,7 @@ def set_value(cfg, key, value):
         if b is None: return f"{key} takes 0 or 1"
         cfg[key] = b
     elif key in TEXTS:
-        if not re.fullmatch(TEXTS[key], value): return f"'{value}' is not valid for {key}" + (" (auto, wayland, x11 or both)" if key == "display" else "")
+        if not re.fullmatch(TEXTS[key], value): return f"'{value}' is not valid for {key}" + (f" ({TEXT_HINTS[key]})" if key in TEXT_HINTS else "")
         cfg[key] = value
     elif key in LISTS:
         rm = value.startswith("-")
@@ -121,3 +130,53 @@ def set_value(cfg, key, value):
     else:
         return f"unknown setting '{key}'; known: {', '.join(list(SCALARS) + list(TEXTS) + list(LISTS))}"
     return None
+
+
+def set_program(cfg, prog, field, value):
+    """Change one field of a saved program (made when new); an env value starting with '-' removes that variable. Returns an error text or None."""
+    if not name_ok(prog): return f"'{prog}' is not a usable program name"
+    if field != "env" and field not in PROGRAM_TEXTS: return f"unknown program field '{field}'; known: {', '.join(list(PROGRAM_TEXTS) + ['env'])}"
+    p = copy.deepcopy(cfg["programs"].get(prog) or {**{k: "" for k in PROGRAM_TEXTS}, "env": []})
+    if field == "env":
+        tmp = {"setenv": p["env"]}
+        e = set_value(tmp, "setenv", value)
+        if e: return e
+        p["env"] = tmp["setenv"]
+    else:
+        if not re.fullmatch(PROGRAM_TEXTS[field], value): return f"'{value}' is not valid for {field}"
+        if field == "args":
+            try: shlex.split(value)
+            except ValueError: return "has unbalanced quotes"
+        p[field] = value
+    cfg["programs"][prog] = p
+    return None
+
+
+def program_lines(cfg):
+    out = []
+    for n, p in cfg["programs"].items():
+        out.append(f"{n:<16} {p['exe']} {p['args']}".rstrip())
+        if p["workdir"]: out.append(f"{'':<16} workdir {p['workdir']}")
+        out += [f"{'':<16} env {v}" for v in p["env"]]
+    return out
+
+
+def program_cfg(cfg, prog):
+    """The prefix settings as this saved program runs: its variables on top of the prefix's, its workdir instead."""
+    c = copy.deepcopy(cfg)
+    for v in prog["env"]: set_value(c, "setenv", v)
+    if prog["workdir"]: c["workdir"] = prog["workdir"]
+    return c
+
+
+def with_overrides(cfg, o):
+    """A copy of cfg with the per-run flags (--env, --sync, --dxvk, --vkd3d, --debug, --no-pre) applied."""
+    c = copy.deepcopy(cfg)
+    for flag, key in OVERRIDE_KEYS.items():
+        e = set_value(c, key, o[flag]) if flag in o else None
+        if e: die(f"{flag}: {e}")
+    for v in o.get("--env", []):
+        e = set_value(c, "setenv", v)
+        if e: die(f"--env {e}")
+    if o.get("--no-pre"): c["pre_launch"] = ""
+    return c

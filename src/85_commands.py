@@ -27,7 +27,7 @@ def xauth_path(name):
     return f"{rt if os.access(rt, os.W_OK) else DATA + '/run'}/winecask-{name}.xauth"
 
 
-def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=(), dirs=(), wait=True, cwd=None):
+def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=(), dirs=(), wait=True, cwd=None, pre=None):
     """Build the bubblewrap command for the prefix and run it (or print it for --dry-run). Returns the exit status."""
     if os.environ.get("WINECASK_ACTIVE"): die("already inside an winecask sandbox")
     dry = o.get("--dry-run")
@@ -40,7 +40,7 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
     prog = seccomp_program(host["machine"], cfg["allow_syscall"], cfg["compat32"])
     if prog is None: die(f"no system-call filter for {host['machine']}; refusing to run unfiltered")
     if not dry: ensure_prefix(name)
-    argv, notes = sandbox(name, cfg, profile, command, host=host, wine=wine, runner_share=share, files=files, dirs=dirs, net=net, wait=wait and not o.get("--no-wait"), bwrap=bwrap, cwd=cwd)
+    argv, notes = sandbox(name, cfg, profile, command, host=host, wine=wine, runner_share=share, files=files, dirs=dirs, net=net, wait=wait and not o.get("--no-wait"), bwrap=bwrap, cwd=cwd, pre=pre)
     for n in notes: warn(n)
     if dry:
         print(shlex.join(argv)); return 0
@@ -79,10 +79,28 @@ def wine_command(arg):
     return [arg], None
 
 
+def winver_marker(name):
+    return f"{private_home(name)}/.wine/.winecask-winver"
+
+
+def apply_winver(name, cfg, wine, share):
+    """Set the Windows version through winecfg once per change; the marker lives in the prefix, so a reset forgets it too."""
+    want = cfg["winver"]
+    try:
+        with open(winver_marker(name)) as f:
+            if f.read().strip() == want: return
+    except OSError: pass
+    rc = run_sandbox(name, cfg, "install", [wine, "winecfg", "-v", want], {}, wine=wine, share=share)
+    if rc: warn(f"winecfg -v {want} ended with status {rc}; the Windows version is unchanged")
+    else: write_atomic(winver_marker(name), want + "\n")
+
+
 def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
     cfg = cfg or load_conf(name)
     wine, share = need_wine(cfg)
-    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, cwd=dirs[0] if dirs else None)
+    if cfg["winver"] and not o.get("--dry-run"): apply_winver(name, cfg, wine, share)
+    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, cwd=dirs[0] if dirs else None,
+                       pre=cfg["pre_launch"] if profile == "run" else None)
 
 
 def target_shares(arg, dir_share):
@@ -105,11 +123,23 @@ def cmd_create(a):
 
 
 def cmd_run(a):
-    o, a = parse_args(a, ("--net", "--no-net", "--dry-run", "--dir", "--no-wait"))
-    if len(a) < 2: die("usage: winecask run [--net|--no-net] [--dir] [--no-wait] NAME PROGRAM.exe|COMMAND [args]")
+    o, a = parse_args(a, *RUN_FLAGS)
+    if len(a) < 2: die("usage: winecask run [options] NAME PROGRAM.exe|COMMAND [args]   (winecask run --help lists the options)")
     name = check_name(a[0])
+    cfg = with_overrides(load_conf(name), o)
     cmd, files, dirs = target_shares(a[1], o.get("--dir"))
-    sys.exit(prefix_run(name, "run", cmd + a[2:], o, files, dirs))
+    sys.exit(prefix_run(name, "run", cmd + a[2:], o, files, dirs, cfg=cfg))
+
+
+def cmd_launch(a):
+    o, a = parse_args(a, *RUN_FLAGS)
+    if len(a) < 2: die("usage: winecask launch [options] NAME PROGRAM [args]   (a program saved with 'winecask program'; args given here replace the saved ones)")
+    name = check_name(a[0])
+    cfg = load_conf(name)
+    prog = cfg["programs"].get(a[1])
+    if not prog: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
+    cmd, files, dirs = target_shares(prog["exe"], o.get("--dir"))
+    sys.exit(prefix_run(name, "run", cmd + (a[2:] or shlex.split(prog["args"])), o, files, dirs, cfg=with_overrides(program_cfg(cfg, prog), o)))
 
 
 def cmd_install(a):
@@ -191,6 +221,42 @@ def cmd_shell(a):
     sys.exit(run_sandbox(name, cfg, profile, [SH], o, wine=wine, share=share, wait=False))
 
 
+def workdir_on_host(name, w):
+    """Where a workdir is on the host: paths under the home are in the private home."""
+    w = HOME + w[1:] if w.startswith("~") else w
+    return private_home(name) + w[len(HOME):] if w == HOME or w.startswith(HOME + "/") else w
+
+
+def cmd_env(a):
+    if not a or len(a) > 2: die("usage: winecask env NAME [KEY=VALUE | -KEY]   (no argument lists; -KEY removes one)")
+    name = check_name(a[0])
+    cfg = load_conf(name)
+    if len(a) == 2:
+        err = set_value(cfg, "setenv", a[1])
+        if err: die(err)
+        save_conf(name, cfg)
+    print("\n".join(cfg["setenv"]))
+
+
+def cmd_program(a):
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|env VALUE | remove PROG"
+    if len(a) < 2: die(usage)
+    name = check_name(a[0]); verb, rest = a[1], a[2:]
+    cfg = load_conf(name)
+    if verb == "list" and not rest:
+        print("\n".join(program_lines(cfg))); return
+    if verb == "add" and len(rest) >= 2:
+        err = set_program(cfg, rest[0], "exe", rest[1]) or set_program(cfg, rest[0], "args", shlex.join(rest[2:]))
+    elif verb == "set" and len(rest) >= 3:
+        err = None if rest[0] in cfg["programs"] else f"no program '{rest[0]}' (winecask program {name} list)"
+        err = err or set_program(cfg, rest[0], rest[1], " ".join(rest[2:]))
+    elif verb == "remove" and len(rest) == 1:
+        err = None if cfg["programs"].pop(rest[0], None) else f"no program '{rest[0]}'"
+    else: die(usage)
+    if err: die(err)
+    save_conf(name, cfg)
+
+
 def cmd_set(a):
     if len(a) < 3: die("usage: winecask set NAME KEY VALUE   (winecask show NAME lists the keys)")
     name = check_name(a[0])
@@ -198,6 +264,7 @@ def cmd_set(a):
     err = set_value(cfg, a[1], " ".join(a[2:]))
     if err: die(err)
     if a[1] in ("share", "share_ro") and not a[2].startswith("-") and not os.path.isdir(os.path.expanduser(a[2])): warn(f"{a[2]} does not exist (yet); bubblewrap fails while a shared folder is missing")
+    if a[1] == "workdir" and cfg["workdir"] and not os.path.isdir(workdir_on_host(name, cfg["workdir"])): warn(f"{cfg['workdir']} does not exist (yet); bubblewrap fails while the start folder is missing")
     if a[1] == "hidraw" and cfg["hidraw"]: warn("hidraw=1 also lets this prefix read every raw keyboard and mouse; use it only for games you trust")
     save_conf(name, cfg)
 
@@ -217,8 +284,9 @@ def cmd_show(a):
         if k != "runner" and cfg[k]: print(f"  {k:<14} {cfg[k]}")
     for k in LISTS:
         for v in cfg[k]: print(f"  {k:<14} {v}")
+    if cfg["programs"]: print("  programs\n" + "\n".join(f"    {l}" for l in program_lines(cfg)))
     host = host_info(); host["wineserver"] = wineserver_for(wine) if wine else None
-    argv, notes = sandbox(name, cfg, profile, [wine or "wine", "WINE-ARGS"], host=host, wine=wine, runner_share=share)
+    argv, notes = sandbox(name, cfg, profile, [wine or "wine", "WINE-ARGS"], host=host, wine=wine, runner_share=share, pre=cfg["pre_launch"] if profile == "run" else None)
     print(f"\nprofile {profile}: {PROFILES[profile]['doc']}")
     print(shlex.join(argv))
     for n in notes: warn(n)

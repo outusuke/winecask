@@ -47,10 +47,27 @@ HIDE_FILES = ("/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/sudoers", "/e
 HIDE_SYS = "/sys/devices/virtual/dmi/id"       # serial numbers of the machine
 
 # Prefix settings (key=value files in ~/.config/winecask/NAME.conf).
-SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True}
+SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "dxvk": False, "vkd3d": False}
 LISTS = ("share", "share_ro", "allow_syscall", "setenv")
-TEXTS = {"runner": r"[^\n]*", "dll_overrides": r"[A-Za-z0-9_.,=;*-]*", "display": r"auto|wayland|x11|both"}
-TEXT_DEFAULTS = {"display": "auto"}
+SYNC_MODES = ("auto", "ntsync", "esync", "fsync", "off")
+WINVERS = ("win11", "win10", "win81", "win8", "win7", "vista", "win2008r2", "win2008", "win2003", "winxp", "win2k", "winme", "win98", "win95", "nt40")
+# '#' is left out of the free-text values below: it starts a comment in the settings file.
+WORKDIR_RE = r"(?:~?/[^\n#]*|~)?"
+TEXTS = {"runner": r"[^\n]*", "dll_overrides": r"[A-Za-z0-9_.,=;*-]*", "display": r"auto|wayland|x11|both", "sync": "|".join(SYNC_MODES),
+         "winedebug": r"[A-Za-z0-9_,+-]*", "winver": f"(?:{'|'.join(WINVERS)})?", "workdir": WORKDIR_RE, "pre_launch": r"[^\n#]*"}
+TEXT_DEFAULTS = {"display": "auto", "sync": "auto"}
+TEXT_HINTS = {"display": "auto, wayland, x11 or both", "sync": ", ".join(SYNC_MODES), "winver": ", ".join(WINVERS), "workdir": "an absolute path, or ~/ for the private home"}
+# sync=esync|fsync|off also keep /dev/ntsync out of the sandbox: Wine 11 uses ntsync whenever the device is reachable, with no variable to turn it off.
+SYNC_ENV = {"ntsync": {"WINEESYNC": "0", "WINEFSYNC": "0"}, "esync": {"WINEESYNC": "1", "WINEFSYNC": "0"},
+            "fsync": {"WINEESYNC": "0", "WINEFSYNC": "1"}, "off": {"WINEESYNC": "0", "WINEFSYNC": "0"}}
+SYNC_DEVICE = ("auto", "ntsync")
+DXVK_DLLS = ("d3d9", "d3d10core", "d3d11", "dxgi")
+VKD3D_DLLS = ("d3d12", "d3d12core")
+# Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
+PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE}
+# Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
+RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--debug"), ("--env",))
+OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--debug": "winedebug"}
 SETTINGS_HELP = {
     "net": "0/1: network while playing (installs have none, winetricks has it)",
     "gpu": "0/1: GPU devices (/dev/dri, NVIDIA)",
@@ -58,6 +75,8 @@ SETTINGS_HELP = {
     "hidraw": "0/1: /dev/hidraw* for pads that Wine reads raw (PlayStation, Switch...). Also exposes raw keyboards: only for games you trust",
     "usb": "0/1: /dev/bus/usb (USB devices, dongles). Everything on the bus is reachable",
     "compat32": "0/1: allow 32-bit (i386) code; needed by 32-bit Wine builds and old 32-bit games",
+    "dxvk": "0/1: DXVK DLL overrides (d3d9, d3d10core, d3d11, dxgi = native,builtin); the DLLs must be in the prefix (winecask tricks NAME dxvk)",
+    "vkd3d": "0/1: VKD3D-Proton DLL overrides (d3d12, d3d12core = native,builtin); the DLLs must be in the prefix",
     "share": "folder shared read-write: winecask set NAME share /games   (a value starting with - removes it)",
     "share_ro": "folder shared read-only",
     "allow_syscall": "let one blocked system call through (userfaultfd, io_uring, mbind...)",
@@ -65,6 +84,11 @@ SETTINGS_HELP = {
     "runner": "a name under ~/.local/share/winecask/runners, a folder or a wine binary; empty = wine from PATH",
     "dll_overrides": "WINEDLLOVERRIDES, e.g. d3d11=n,b;winemenubuilder.exe=d",
     "display": "auto (Wayland if there is one, else X11) | wayland | x11 | both",
+    "sync": "auto | ntsync | esync | fsync | off; all but auto and ntsync keep /dev/ntsync out of the sandbox",
+    "winedebug": "WINEDEBUG, e.g. err+all or +timestamp (empty: -all)",
+    "winver": "Windows version Wine reports, set through winecfg before the next run: win11, win10, win7, winxp...",
+    "workdir": "where programs start: an absolute path, or ~/ for the private home (it must exist in the sandbox)",
+    "pre_launch": "shell command run inside the sandbox before every 'run'; if it fails nothing starts",
 }
 
 # What the doctor compares against.

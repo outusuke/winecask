@@ -2,20 +2,23 @@
 #| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
 
 USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settings, a private home, a Wine prefix
-winecask run [--net|--no-net] [--dir] NAME EXE   play: controllers on, network as the prefix's net setting says
+winecask run [options] NAME EXE                  play: controllers on, network as the prefix's net setting says
+winecask launch [options] NAME PROGRAM [ARGS]    run a program saved with 'program' (ARGS replace the saved ones)
+winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|env VALUE | remove PROG   saved programs of a prefix
+winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
 winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler (opens files with 'run NAME')
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
-winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, compat32, runner, dll_overrides, share, share_ro, allow_syscall, setenv
+winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, compat32, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
 winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
 winecask runner list | add ARCHIVE [NAME]        Wine builds under ~/.local/share/winecask/runners
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
---dry-run (create, run, install, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
+--dry-run (create, run, launch, install, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "install": cmd_install, "tricks": cmd_tricks, "desktop": cmd_desktop, "gui": cmd_gui, "shell": cmd_shell, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "env": cmd_env, "install": cmd_install, "tricks": cmd_tricks, "desktop": cmd_desktop, "gui": cmd_gui, "shell": cmd_shell, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner}
 
 
@@ -29,9 +32,19 @@ winetricks runs inside the sandbox with network on, on the prefix NAME. Verbs af
 Needs the winetricks script on PATH (see: winecask doctor)."""
 
 
+RUN_HELP = """
+options of run and launch, for this run only:
+  --net | --no-net    network on or off          --dir     share the program's folder read-only and start in it
+  --env KEY=VALUE     add a variable (repeat)    --sync M  auto, ntsync, esync, fsync or off
+  --dxvk 0|1          DXVK DLL overrides         --vkd3d 0|1   VKD3D-Proton DLL overrides
+  --debug SPEC        WINEDEBUG                  --no-pre  skip the prefix's pre_launch command
+  --no-wait           don't wait for Wine's background processes
+The prefix's pre_launch command runs inside the sandbox; if it fails the program is not started."""
+
+
 def command_help(cmd):
     lines = [l for l in USAGE.splitlines() if l.startswith(f"winecask {cmd} ") or l.startswith(f"winecask {cmd}\t")]
-    return "\n".join(lines or [USAGE]) + (TRICKS_HELP if cmd == "tricks" else "")
+    return "\n".join(lines or [USAGE]) + (TRICKS_HELP if cmd == "tricks" else RUN_HELP if cmd in ("run", "launch") else "")
 
 
 def main(argv=None):

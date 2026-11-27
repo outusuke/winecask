@@ -7,6 +7,9 @@ GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline;
                 ("hidraw", "Raw HID devices", "Some controllers need it (/dev/hidraw*)"), ("usb", "USB devices", "Wider than hidraw: only if a device needs it"),
                 ("compat32", "32-bit programs", "Allow i386 code on 64-bit Wine"))
 GUI_DISPLAYS = ("auto", "wayland", "x11", "both")
+GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must be in the prefix (winetricks dxvk)"),
+                    ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"))
+GUI_RUN_TEXTS = (("winedebug", "WINEDEBUG (empty: -all)"), ("workdir", "Start folder (/path or ~/folder)"), ("pre_launch", "Command to run in the sandbox before each run"))
 
 
 def gui_prefixes():
@@ -67,6 +70,23 @@ def gui_load():
             self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
             g = Adw.PreferencesGroup(title="Tools"); page.add(g)
             for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, c))
+            g = Adw.PreferencesGroup(title="Run options", description="Used on every run (winecask run has flags for a single run)"); page.add(g)
+            for key, title, sub in GUI_RUN_SWITCHES:
+                r = Adw.SwitchRow(title=title, subtitle=sub); r.connect("notify::active", self.on_switch, key); g.add(r); self.rows[key] = r
+            self.sync = Adw.ComboRow(title="Synchronization", subtitle="esync, fsync and off also keep /dev/ntsync out of the sandbox", model=Gtk.StringList.new(list(SYNC_MODES)))
+            self.sync.connect("notify::selected", self.on_sync); g.add(self.sync)
+            self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
+            self.winver.connect("notify::selected", self.on_winver); g.add(self.winver)
+            self.texts = {}
+            for key, title in GUI_RUN_TEXTS:
+                r = Adw.EntryRow(title=title, show_apply_button=True); r.connect("apply", self.on_text, key); g.add(r); self.texts[key] = r
+            self.env_group = Adw.PreferencesGroup(title="Environment variables", description="NAME=value, for every run of this prefix"); page.add(self.env_group)
+            self.env_rows = []
+            self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add(self.env_add)
+            self.prog_group = Adw.PreferencesGroup(title="Saved programs", description="Run by name with: winecask launch NAME PROGRAM"); page.add(self.prog_group)
+            self.prog_rows = []
+            self.prog_add = Adw.ActionRow(title="Save a program", subtitle="Pick an .exe; arguments and variables per program: winecask program"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b: self.pick("Choose a program", self.on_prog_add)); self.prog_add.add_suffix(b); self.prog_group.add(self.prog_add)
             g = Adw.PreferencesGroup(title="Sandbox", description="What the program may use"); page.add(g)
             for key, title, sub in GUI_SWITCHES:
                 r = Adw.SwitchRow(title=title, subtitle=sub); r.connect("notify::active", self.on_switch, key); g.add(r); self.rows[key] = r
@@ -96,6 +116,10 @@ def gui_load():
             try:
                 for k, r in self.rows.items(): r.set_active(bool(cfg[k]))
                 self.display.set_selected(GUI_DISPLAYS.index(cfg["display"]) if cfg["display"] in GUI_DISPLAYS else 0)
+                self.sync.set_selected(SYNC_MODES.index(cfg["sync"]))
+                self.winver.set_selected(WINVERS.index(cfg["winver"]) + 1 if cfg["winver"] else 0)
+                for k, r in self.texts.items(): r.set_text(cfg[k])
+                self.fill_env(cfg); self.fill_programs(cfg)
                 self.menu.set_active(os.path.exists(os.path.join(desktop_dir(), f"winecask-{self.cur}.desktop")))
                 self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {cfg['runner'] or '(PATH)'}")
             finally: self.loading = False
@@ -109,6 +133,51 @@ def gui_load():
 
         def on_switch(self, row, _p, key): self.set_conf(key, "1" if row.get_active() else "0")
         def on_display(self, row, _p): self.set_conf("display", GUI_DISPLAYS[row.get_selected()])
+
+        def on_sync(self, row, _p): self.set_conf("sync", SYNC_MODES[row.get_selected()])
+        def on_winver(self, row, _p): self.set_conf("winver", "" if row.get_selected() == 0 else WINVERS[row.get_selected() - 1])
+        def on_text(self, row, key): self.set_conf(key, row.get_text().strip())
+
+        def trash(self, fn):
+            b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"]); b.connect("clicked", lambda _b: fn()); return b
+
+        def fill_env(self, cfg):
+            for r in self.env_rows + [self.env_add]: self.env_group.remove(r)
+            self.env_rows = []
+            for v in cfg["setenv"]:
+                k, _, val = v.partition("=")
+                r = Adw.ActionRow(title=k, subtitle=val, use_markup=False); r.add_suffix(self.trash(lambda k=k: self.on_env_del(k)))
+                self.env_group.add(r); self.env_rows.append(r)
+            self.env_group.add(self.env_add)
+
+        def on_env_add(self, row):
+            if not self.cur: return
+            cfg = load_conf(self.cur); e = set_value(cfg, "setenv", row.get_text().strip())
+            if e: self.toast(e); return
+            save_conf(self.cur, cfg); row.set_text(""); self.fill_env(cfg)
+
+        def on_env_del(self, key):
+            if not self.cur: return
+            cfg = load_conf(self.cur); set_value(cfg, "setenv", "-" + key); save_conf(self.cur, cfg); self.fill_env(cfg)
+
+        def fill_programs(self, cfg):
+            for r in self.prog_rows + [self.prog_add]: self.prog_group.remove(r)
+            self.prog_rows = []
+            for n, p in cfg["programs"].items():
+                r = Adw.ActionRow(title=n, subtitle=f"{p['exe']} {p['args']}".strip(), use_markup=False)
+                run = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); run.connect("clicked", lambda _b, n=n: self.job("launch", self.cur, n))
+                r.add_suffix(run); r.add_suffix(self.trash(lambda n=n: self.on_prog_del(n)))
+                self.prog_group.add(r); self.prog_rows.append(r)
+            self.prog_group.add(self.prog_add)
+
+        def on_prog_add(self, path):
+            cfg = load_conf(self.cur)
+            e = set_program(cfg, re.sub(r"[^A-Za-z0-9._-]", "-", os.path.splitext(os.path.basename(path))[0])[:48].lstrip("-._") or "program", "exe", path)
+            if e: self.toast(e); return
+            save_conf(self.cur, cfg); self.fill_programs(cfg)
+
+        def on_prog_del(self, name):
+            cfg = load_conf(self.cur); cfg["programs"].pop(name, None); save_conf(self.cur, cfg); self.fill_programs(cfg)
 
         def on_menu(self, row, _p):
             if self.loading or not self.cur: return

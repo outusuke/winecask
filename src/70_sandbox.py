@@ -4,6 +4,8 @@
 # Run the program, then wait until Wine's own processes are gone: a launcher that starts the game and exits must not take the game with it.
 WRAP = '"$@"; rc=$?; [ -n "$WINESERVER" ] && [ -x "$WINESERVER" ] && "$WINESERVER" -w; exit $rc'
 SH = "/bin/sh"
+# The pre-launch command is $1; if it fails nothing else starts.
+PRE = '/bin/sh -c "$1" winecask-pre || { echo "winecask: the pre-launch command failed, nothing was started" >&2; exit 1; }; shift; '
 
 
 def passed_env(environ):
@@ -12,6 +14,13 @@ def passed_env(environ):
         if k in ENV_DENY or "\n" in environ[k]: continue
         if k in PASS_NAMES or k.startswith(PASS_PREFIXES): out[k] = environ[k]
     return out
+
+
+def native_first(ov, dlls):
+    """WINEDLLOVERRIDES text ov plus `dlls=n,b` for the DLLs it doesn't already mention."""
+    named = {d for part in ov.split(";") for d in part.partition("=")[0].split(",")}
+    new = [d for d in dlls if d not in named]
+    return ";".join(x for x in (ov, f"{','.join(new)}=n,b") if x) if new else ov
 
 
 def display_choice(cfg, host):
@@ -35,9 +44,14 @@ def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait):
     if x and host["x11"].get("xauth"): env["XAUTHORITY"] = f"{rt}/xauth"
     if cfg["sound"] and host.get("pulse"): env["PULSE_SERVER"] = f"unix:{rt}/pulse/native"
     env.update(passed_env(environ))
+    if cfg["winedebug"]: env["WINEDEBUG"] = cfg["winedebug"]
     env.setdefault("WINEDEBUG", WINE_DEBUG_DEFAULT)
+    env.update(SYNC_ENV.get(cfg["sync"], {}))
     ov = cfg["dll_overrides"] or environ.get("WINEDLLOVERRIDES", "") or DLL_OVERRIDES_DEFAULT
-    if "\n" not in ov: env["WINEDLLOVERRIDES"] = ov
+    if "\n" not in ov:
+        if cfg["dxvk"]: ov = native_first(ov, DXVK_DLLS)
+        if cfg["vkd3d"]: ov = native_first(ov, VKD3D_DLLS)
+        env["WINEDLLOVERRIDES"] = ov
     if wine:
         env["WINE"] = wine
         ws = host.get("wineserver")
@@ -46,8 +60,8 @@ def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait):
     return env
 
 
-def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, files=(), dirs=(), net=None, environ=None, seccomp_fd="FD", wait=True, bwrap="bwrap", seccomp=True, cwd=None):
-    """-> (argv, notes). command: the program and its arguments (wine ..., winetricks ..., or a shell). seccomp_fd: the number of the open filter file."""
+def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, files=(), dirs=(), net=None, environ=None, seccomp_fd="FD", wait=True, bwrap="bwrap", seccomp=True, cwd=None, pre=None):
+    """-> (argv, notes). command: the program and its arguments (wine ..., winetricks ..., or a shell). seccomp_fd: the number of the open filter file. pre: a shell command run first, inside."""
     p = PROFILES[profile]
     environ = os.environ if environ is None else environ
     home, rt = host["home"], host["rt"]
@@ -73,7 +87,7 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     if cfg["gpu"]:
         if host.get("dri"): a += ["--dev-bind", "/dev/dri", "/dev/dri"]
         for d in host.get("nvidia", []): a += ["--dev-bind", d, d]
-    if p["ntsync"] and host.get("ntsync"): a += ["--dev-bind", "/dev/ntsync", "/dev/ntsync"]
+    if p["ntsync"] and host.get("ntsync") and cfg["sync"] in SYNC_DEVICE: a += ["--dev-bind", "/dev/ntsync", "/dev/ntsync"]
     if p["input"]:
         if host.get("input"): a += ["--dev-bind", "/dev/input", "/dev/input"]
         if host.get("udev"): a += ["--ro-bind", "/run/udev", "/run/udev"]
@@ -95,6 +109,9 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     for r in cfg["share"]: a += ["--bind", r, r]
     env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait)
     for k in sorted(env): a += ["--setenv", k, env[k]]
-    a += ["--chdir", cwd or home, "--"]
-    a += ([SH, "-c", WRAP, "winecask"] if wait else []) + list(command)
+    wd = cfg["workdir"]
+    a += ["--chdir", cwd or (home + wd[1:] if wd.startswith("~") else wd) or home, "--"]
+    if pre: a += [SH, "-c", PRE + (WRAP if wait else 'exec "$@"'), "winecask", pre]
+    else: a += [SH, "-c", WRAP, "winecask"] if wait else []
+    a += list(command)
     return a, notes

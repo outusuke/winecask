@@ -67,6 +67,45 @@ class Conf(unittest.TestCase):
         for k, v in (("net", "x"), ("share", S.HOME), ("share", "/"), ("nope", "1"), ("dll_overrides", "a b"), ("display", "mir"), ("allow_syscall", "bpf"), ("setenv", "HOME=/"), ("setenv", "-ZZ")):
             self.assertIsNotNone(S.set_value(c, k, v), (k, v))
 
+    def test_run_options_and_programs_roundtrip(self):
+        c = S.default_conf(); c.update(dxvk=True, vkd3d=True, sync="fsync", winedebug="err+all", winver="win7", workdir="~/games", pre_launch="touch ready")
+        self.assertIsNone(S.set_program(c, "g1", "exe", "C:\\Games\\g.exe")); self.assertIsNone(S.set_program(c, "g1", "args", "-windowed -w '1 2'"))
+        self.assertIsNone(S.set_program(c, "g1", "env", "A=1")); self.assertIsNone(S.set_program(c, "g1", "workdir", "/x"))
+        p = f"{TMP}/rt2.conf"; S.write_atomic(p, S.render_conf("rt2", c))
+        self.assertEqual(S.parse_conf(p), c)
+        self.assertNotIn("sync=", S.render_conf("x", S.default_conf()))
+
+    def test_bad_run_options_are_refused(self):
+        c = S.default_conf()
+        for k, v in (("sync", "fast"), ("winver", "win12"), ("winedebug", "a b"), ("workdir", "rel/dir"), ("workdir", "/a#b"), ("pre_launch", "x # y"), ("dxvk", "maybe")):
+            self.assertIsNotNone(S.set_value(c, k, v), (k, v))
+        for k, v in (("sync", "off"), ("winver", ""), ("workdir", "~"), ("workdir", "~/a b"), ("winedebug", "+timestamp,err+all")): self.assertIsNone(S.set_value(c, k, v), (k, v))
+        for field, v in (("exe", ""), ("exe", "a#b"), ("args", "'open"), ("bogus", "x"), ("env", "PATH=/x")): self.assertIsNotNone(S.set_program(c, "p", field, v), (field, v))
+        self.assertIsNotNone(S.set_program(c, "bad name", "exe", "x.exe")); self.assertEqual(c["programs"], {})
+
+    def test_program_without_exe_is_dropped(self):
+        p = f"{TMP}/noexe.conf"
+        with open(p, "w") as f: f.write("program.a.args=-x\nprogram.b.exe=b.exe\nprogram.b.nope=1\n")
+        code, _, err = quiet(lambda: self.assertEqual(list(S.parse_conf(p)["programs"]), ["b"]))
+        self.assertEqual(err.count("winecask:"), 2)
+
+    def test_env_in_programs_replaces_by_name(self):
+        c = S.default_conf(); S.set_program(c, "p", "exe", "x.exe"); S.set_program(c, "p", "env", "A=1"); S.set_program(c, "p", "env", "A=2"); S.set_program(c, "p", "env", "B=1")
+        self.assertEqual(c["programs"]["p"]["env"], ["A=2", "B=1"]); S.set_program(c, "p", "env", "-A"); self.assertEqual(c["programs"]["p"]["env"], ["B=1"])
+
+    def test_per_run_overrides_leave_the_saved_settings_alone(self):
+        c = S.default_conf(); c["setenv"] = ["A=1"]; c["pre_launch"] = "true"
+        d = S.with_overrides(c, {"--env": ["A=2", "B=3"], "--sync": "off", "--dxvk": "1", "--debug": "err+all", "--no-pre": True})
+        self.assertEqual((d["setenv"], d["sync"], d["dxvk"], d["winedebug"], d["pre_launch"]), (["A=2", "B=3"], "off", True, "err+all", ""))
+        self.assertEqual((c["setenv"], c["sync"], c["dxvk"], c["pre_launch"]), (["A=1"], "auto", False, "true"))
+        for o in ({"--sync": "x"}, {"--dxvk": "2"}, {"--env": ["nonsense"]}, {"--env": ["PATH=/x"]}): self.assertEqual(quiet(S.with_overrides, c, o)[0], 1, o)
+
+    def test_program_config_layers_over_the_prefix(self):
+        c = S.default_conf(); c["setenv"] = ["A=1", "B=1"]; c["workdir"] = "/p"
+        S.set_program(c, "p", "exe", "x.exe"); S.set_program(c, "p", "env", "A=9"); S.set_program(c, "p", "workdir", "/q")
+        d = S.program_cfg(c, c["programs"]["p"])
+        self.assertEqual((d["setenv"], d["workdir"]), (["B=1", "A=9"], "/q")); self.assertEqual((c["setenv"], c["workdir"]), (["A=1", "B=1"], "/p"))
+
     def test_names(self):
         for n in ("game", "Game-1", "a.b_c"): self.assertTrue(S.name_ok(n))
         for n in ("", "-x", ".x", "a/b", "a b", "x" * 49): self.assertFalse(S.name_ok(n))
@@ -262,6 +301,48 @@ class Sandbox(unittest.TestCase):
         self.assertTrue(has(self.p(cfg={"dll_overrides": "d3d11=n"}, environ={"WINEDLLOVERRIDES": "x=d"})[0], "--setenv", "WINEDLLOVERRIDES", "d3d11=n"))
         self.assertTrue(has(self.p(cfg={"setenv": ["DXVK_HUD=full"]}, environ={"DXVK_HUD": "fps"})[0], "--setenv", "DXVK_HUD", "full"))
 
+    def test_sync_dxvk_vkd3d_and_debug(self):
+        a = self.p(cfg={"sync": "fsync", "winedebug": "err+all", "dxvk": True, "vkd3d": True})[0]
+        for k, v in (("WINEFSYNC", "1"), ("WINEESYNC", "0"), ("WINEDEBUG", "err+all"), ("WINEDLLOVERRIDES", f"{S.DLL_OVERRIDES_DEFAULT};d3d9,d3d10core,d3d11,dxgi=n,b;d3d12,d3d12core=n,b")): self.assertTrue(has(a, "--setenv", k, v), (k, v))
+        a = self.p(cfg={"dxvk": True, "dll_overrides": "d3d11=b"})[0]; self.assertTrue(has(a, "--setenv", "WINEDLLOVERRIDES", "d3d11=b;d3d9,d3d10core,dxgi=n,b"))
+        a = self.p()[0]
+        for k in ("WINEFSYNC", "WINEESYNC"): self.assertNotIn(k, a)
+        self.assertTrue(has(a, "--setenv", "WINEDEBUG", "-all")); self.assertTrue(has(a, "--setenv", "WINEDLLOVERRIDES", S.DLL_OVERRIDES_DEFAULT))
+        self.assertTrue(has(self.p(cfg={"winedebug": "err+all"}, environ={"WINEDEBUG": "x"})[0], "--setenv", "WINEDEBUG", "err+all"))
+        self.assertTrue(has(self.p(cfg={"winedebug": "err+all", "setenv": ["WINEDEBUG=warn+all"]})[0], "--setenv", "WINEDEBUG", "warn+all"))
+
+    def test_sync_decides_whether_ntsync_is_reachable(self):
+        for mode, bound in (("auto", True), ("ntsync", True), ("esync", False), ("fsync", False), ("off", False)):
+            for prof in ("run", "install", "tricks"):
+                self.assertEqual("/dev/ntsync" in self.p(prof, {"sync": mode})[0], bound, (mode, prof))
+        self.assertTrue(has(self.p(cfg={"sync": "off"})[0], "--setenv", "WINEESYNC", "0"))
+
+    def test_run_options_do_not_widen_the_sandbox(self):
+        plain = self.p()[0]
+        a = self.p(cfg={"dxvk": True, "vkd3d": True, "winedebug": "err", "winver": "win7", "workdir": "~/x", "setenv": ["A=1"]}, pre="true")[0]
+        flags = lambda argv: [x for x in argv[:argv.index("--")] if x not in ("--setenv", "--chdir")]
+        self.assertEqual([x for x in flags(a) if x.startswith("--") ], [x for x in flags(plain) if x.startswith("--")])
+
+    def test_workdir(self):
+        self.assertTrue(has(self.p()[0], "--chdir", TMP))
+        self.assertTrue(has(self.p(cfg={"workdir": "~/games"})[0], "--chdir", f"{TMP}/games"))
+        self.assertTrue(has(self.p(cfg={"workdir": "/opt/g"})[0], "--chdir", "/opt/g"))
+        self.assertTrue(has(self.p(cfg={"workdir": "/opt/g"}, cwd="/d")[0], "--chdir", "/d"))
+
+    def test_pre_launch_runs_inside_first_and_can_stop_the_run(self):
+        a, _ = self.p(pre="touch ready"); i = a.index("--")
+        self.assertEqual(a[i + 1:i + 4], [S.SH, "-c", S.PRE + S.WRAP]); self.assertEqual(a[i + 5:i + 6], ["touch ready"]); self.assertEqual(a[-2:], ["/w/bin/wine", "x.exe"])
+        self.assertNotIn("touch ready", self.p()[0])
+        d = tempfile.mkdtemp(dir=TMP)
+        def go(pre, wait):
+            script = S.PRE + (S.WRAP if wait else 'exec "$@"')
+            return subprocess.run(["/bin/sh", "-c", script, "winecask", pre, "/bin/sh", "-c", f"echo ran >> {d}/log; exit 4"], capture_output=True, text=True)
+        for wait in (True, False):
+            if os.path.exists(f"{d}/log"): os.unlink(f"{d}/log")
+            r = go("exit 0", wait); self.assertEqual(r.returncode, 4); self.assertTrue(os.path.exists(f"{d}/log"))
+            os.unlink(f"{d}/log")
+            r = go("exit 7", wait); self.assertEqual(r.returncode, 1); self.assertIn("pre-launch", r.stderr); self.assertFalse(os.path.exists(f"{d}/log"))
+
     def test_shares(self):
         a, _ = self.p(cfg={"share": ["/games"], "share_ro": ["/data"]}, runner_share=f"{TMP}/r", files=["/d/setup.exe"], dirs=["/d"])
         for src, mode in (("/games", "--bind"), ("/data", "--ro-bind"), (f"{TMP}/r", "--ro-bind"), ("/d/setup.exe", "--ro-bind"), ("/d", "--ro-bind")): self.assertTrue(has(a, mode, src, src), src)
@@ -377,6 +458,78 @@ class Commands(unittest.TestCase):
         try: quiet(S.cmd_tricks, ["t6"]); quiet(S.cmd_tricks, ["t6", "corefonts"])
         finally: S.run_sandbox = old
         self.assertEqual(seen, ["both", "auto"])
+
+    def test_env_command(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "e1"])
+        self.assertEqual(quiet(S.cmd_env, ["e1"]), (0, "\n", ""))
+        self.assertEqual(quiet(S.cmd_env, ["e1", "DXVK_HUD=fps"])[1], "DXVK_HUD=fps\n"); self.assertEqual(quiet(S.cmd_env, ["e1", "A=b c"])[1], "DXVK_HUD=fps\nA=b c\n")
+        self.assertEqual(S.load_conf("e1")["setenv"], ["DXVK_HUD=fps", "A=b c"])
+        self.assertEqual(quiet(S.cmd_env, ["e1", "-DXVK_HUD"])[1], "A=b c\n")
+        for bad in (["e1", "nonsense"], ["e1", "-ZZ"], ["e1", "PATH=/x"], ["e1", "A=1", "B=2"], [], ["nope", "A=1"]): self.assertEqual(quiet(S.cmd_env, bad)[0], 1, bad)
+
+    def test_run_flags_for_one_run(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "r1"]); quiet(S.cmd_set, ["r1", "setenv", "A=1"]); quiet(S.cmd_set, ["r1", "pre_launch", "echo hi"])
+        out = quiet(S.cmd_run, ["--dry-run", "--env", "A=2", "--env=B=3", "--sync", "off", "--dxvk", "1", "--debug", "err+all", "r1", "winecfg"])[1]
+        for x in ("--setenv A 2", "--setenv B 3", "--setenv WINEFSYNC 0", "--setenv WINEDEBUG err+all", "d3d11", "'echo hi'"): self.assertIn(x, out)
+        self.assertNotIn("/dev/ntsync", out)
+        out = quiet(S.cmd_run, ["--dry-run", "--no-pre", "r1", "winecfg"])[1]; self.assertNotIn("echo hi", out); self.assertIn("--setenv A 1", out)
+        self.assertEqual(S.load_conf("r1")["sync"], "auto")
+        for bad in (["--sync", "x"], ["--dxvk", "2"], ["--env", "bad"], ["--env"]): self.assertEqual(quiet(S.cmd_run, ["--dry-run", *bad, "r1", "winecfg"])[0], 1, bad)
+
+    def test_programs_and_launch(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pg"]); d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/game.exe"; open(exe, "w").close()
+        self.assertEqual(quiet(S.cmd_program, ["pg", "add", "g", exe, "-windowed", "-w", "1 2"])[0], 0)
+        quiet(S.cmd_program, ["pg", "add", "tool", "C:\\Tools\\t.exe"])
+        quiet(S.cmd_program, ["pg", "set", "g", "env", "DXVK_HUD=fps"]); quiet(S.cmd_program, ["pg", "set", "g", "workdir", "/opt/g"]); quiet(S.cmd_program, ["pg", "set", "g", "args", "-a -b"])
+        listing = quiet(S.cmd_program, ["pg", "list"])[1]
+        for x in (exe, "-a -b", "workdir /opt/g", "env DXVK_HUD=fps", "C:\\Tools\\t.exe"): self.assertIn(x, listing)
+        out = quiet(S.cmd_launch, ["--dry-run", "pg", "g"])[1]
+        self.assertTrue(out.strip().endswith(f"{self.w} {exe} -a -b"), out); self.assertIn(f"--ro-bind {exe} {exe}", out); self.assertIn("--setenv DXVK_HUD fps", out); self.assertIn("--chdir /opt/g --", out)
+        self.assertTrue(quiet(S.cmd_launch, ["--dry-run", "pg", "g", "-x", "y z"])[1].strip().endswith(f"{exe} -x 'y z'"))
+        out = quiet(S.cmd_launch, ["--dry-run", "--env", "DXVK_HUD=full", "pg", "g", "-x"])[1]
+        self.assertIn("--setenv DXVK_HUD full", out); self.assertTrue(out.strip().endswith(f"{exe} -x"), out)
+        out = quiet(S.cmd_launch, ["--dry-run", "pg", "tool"])[1]; self.assertTrue(out.strip().endswith("'C:\\Tools\\t.exe'"), out); self.assertNotIn("DXVK_HUD", out)
+        self.assertEqual(quiet(S.cmd_program, ["pg", "remove", "tool"])[0], 0); self.assertEqual(list(S.load_conf("pg")["programs"]), ["g"])
+        for call in ((S.cmd_launch, ["--dry-run", "pg", "tool"]), (S.cmd_program, ["pg", "remove", "tool"]), (S.cmd_program, ["pg", "set", "nope", "args", "x"]), (S.cmd_program, ["pg", "set", "g", "args", "'x"]),
+                     (S.cmd_program, ["pg", "add", "bad name", "x.exe"]), (S.cmd_program, ["pg", "add", "g"]), (S.cmd_program, ["pg"]), (S.cmd_launch, ["pg"])):
+            self.assertEqual(quiet(*call)[0], 1, call)
+
+    def test_programs_cannot_widen_the_sandbox(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pw"]); quiet(S.cmd_program, ["pw", "add", "g", "C:\\g.exe"])
+        for field in ("net", "share", "usb", "hidraw", "allow_syscall"): self.assertEqual(quiet(S.cmd_program, ["pw", "set", "g", field, "1"])[0], 1, field)
+        self.assertNotIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pw", "g"])[1])
+
+    def test_show_lists_options_and_programs(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "sh1"])
+        for k, v in (("sync", "esync"), ("winver", "win10"), ("pre_launch", "echo hi"), ("workdir", "~/g"), ("dxvk", "1")): quiet(S.cmd_set, ["sh1", k, v])
+        quiet(S.cmd_program, ["sh1", "add", "g", "C:\\g.exe", "-x"])
+        out = quiet(S.cmd_show, ["sh1"])[1]
+        for x in ("sync           esync", "winver         win10", "pre_launch     echo hi", "workdir        ~/g", "dxvk           1", "programs", "C:\\g.exe -x", "'echo hi'"): self.assertIn(x, out)
+        self.assertNotIn("'echo hi'", quiet(S.cmd_show, ["--profile", "install", "sh1"])[1])
+
+    def test_set_workdir_warns_when_missing(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "wd"])
+        self.assertIn("does not exist", quiet(S.cmd_set, ["wd", "workdir", "~/nowhere"])[2]); self.assertNotIn("does not exist", quiet(S.cmd_set, ["wd", "workdir", "/usr"])[2])
+        os.makedirs(f"{S.private_home('wd')}/here"); self.assertNotIn("does not exist", quiet(S.cmd_set, ["wd", "workdir", "~/here"])[2])
+
+    def test_winver_is_applied_once_per_change(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "wv"]); quiet(S.cmd_set, ["wv", "winver", "win7"])
+        calls = []; old = S.run_sandbox
+        def fake(name, cfg, profile, command, o, **k): calls.append((profile, command[1:])); return 7 if "fail" in os.environ.get("WV", "") else 0
+        S.run_sandbox = fake
+        try:
+            quiet(S.cmd_run, ["--dry-run", "wv", "winecfg"]); self.assertEqual(calls, [("run", ["winecfg"])]); calls.clear()
+            quiet(S.cmd_run, ["wv", "winecfg"]); quiet(S.cmd_run, ["wv", "winecfg"])
+            self.assertEqual([c for c in calls if c[1][0] == "winecfg" and "-v" in c[1]], [("install", ["winecfg", "-v", "win7"])])
+            self.assertEqual(len(calls), 3)
+            quiet(S.cmd_set, ["wv", "winver", "win10"]); quiet(S.cmd_run, ["wv", "winecfg"])
+            self.assertEqual(calls[-2], ("install", ["winecfg", "-v", "win10"]))
+            os.unlink(S.winver_marker("wv")); n = len(calls); quiet(S.cmd_run, ["wv", "winecfg"]); self.assertEqual(len(calls), n + 2)
+            os.environ["WV"] = "fail"; quiet(S.cmd_set, ["wv", "winver", "winxp"]); n = len(calls); err = quiet(S.cmd_run, ["wv", "winecfg"])[2]
+            self.assertIn("unchanged", err)
+            with open(S.winver_marker("wv")) as m: self.assertEqual(m.read().strip(), "win10")
+        finally:
+            S.run_sandbox = old; os.environ.pop("WV", None)
 
     def test_unknown_prefix_and_bad_name(self):
         self.assertEqual(quiet(S.cmd_run, ["--dry-run", "nope", "winecfg"])[0], 1); self.assertEqual(quiet(S.cmd_run, ["../x", "winecfg"])[0], 1)
@@ -662,6 +815,20 @@ class Gui(unittest.TestCase):
         w = self.win; done = []
         w.job("remove", "--yes", "gui2", then=lambda: (w.refresh(), done.append(1)))
         self.assertTrue(self.spin(lambda: done)); self.assertEqual(self.mine(), ["gui1"]); self.assertNotIn("gui2", [r.get_name() for r in iter_rows(w.plist)])
+
+    def test_5_run_options_environment_and_programs(self):
+        w = self.win; self.select("gui1")
+        w.rows["dxvk"].set_active(True); w.sync.set_selected(S.SYNC_MODES.index("fsync")); w.winver.set_selected(S.WINVERS.index("win7") + 1)
+        w.texts["winedebug"].set_text("err+all"); w.texts["winedebug"].emit("apply"); w.texts["workdir"].set_text("rel"); w.texts["workdir"].emit("apply")
+        c = S.load_conf("gui1")
+        self.assertEqual((c["dxvk"], c["sync"], c["winver"], c["winedebug"], c["workdir"]), (True, "fsync", "win7", "err+all", ""))
+        w.env_add.set_text("A=1"); w.env_add.emit("apply"); w.env_add.set_text("bad"); w.env_add.emit("apply")
+        self.assertEqual(S.load_conf("gui1")["setenv"], ["A=1"]); self.assertEqual(len(w.env_rows), 1)
+        self.select("gui1"); self.assertTrue(w.rows["dxvk"].get_active()); self.assertEqual(w.sync.get_selected(), S.SYNC_MODES.index("fsync")); self.assertEqual(len(w.env_rows), 1)
+        w.on_env_del("A"); self.assertEqual(S.load_conf("gui1")["setenv"], []); self.assertEqual(w.env_rows, [])
+        w.on_prog_add("/x/My Game.exe"); self.assertEqual(S.load_conf("gui1")["programs"]["My-Game"]["exe"], "/x/My Game.exe"); self.assertEqual(len(w.prog_rows), 1)
+        w.on_prog_del("My-Game"); self.assertEqual(S.load_conf("gui1")["programs"], {}); self.assertEqual(w.prog_rows, [])
+        w.sync.set_selected(0); w.winver.set_selected(0); w.rows["dxvk"].set_active(False)
 
 
 def iter_rows(lb):

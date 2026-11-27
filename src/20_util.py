@@ -35,18 +35,19 @@ def dedupe(xs):
     return out
 
 
-def parse_args(args, bools=(), values=()):
-    """Leading flags only (up to '--' or the first word). Returns ({flag: True | value}, rest)."""
+def parse_args(args, bools=(), values=(), lists=()):
+    """Leading flags only (up to '--' or the first word). Returns ({flag: True | value | [values]}, rest); a flag in lists may repeat."""
     a, o = list(args), {}
     while a and a[0].startswith("-"):
         f = a.pop(0)
         if f == "--": break
         k, eq, v = f.partition("=")
         if f in bools: o[f] = True
-        elif k in values:
+        elif k in values or k in lists:
             if not eq:
                 if not a: die(f"{k} needs a value")
                 v = a.pop(0)
-            o[k] = v
+            if k in lists: o.setdefault(k, []).append(v)
+            else: o[k] = v
         else: die(f"unknown option {f}")
     return o, a
