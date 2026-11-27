@@ -6,6 +6,7 @@ GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline;
                 ("gpu", "GPU", "Direct rendering (OpenGL, Vulkan)"), ("sound", "Sound", "PipeWire / PulseAudio"),
                 ("hidraw", "Raw HID devices", "Some controllers need it (/dev/hidraw*)"), ("usb", "USB devices", "Wider than hidraw: only if a device needs it"),
                 ("compat32", "32-bit programs", "Allow i386 code on 64-bit Wine"))
+GUI_EXTS = ("exe", "msi", "bat", "cmd", "lnk")
 GUI_DISPLAYS = ("auto", "wayland", "x11", "both")
 GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", None),
             ("Visual C++ 2015-2022", "Needed by many games and apps", "vcrun2022", None),
@@ -31,7 +32,7 @@ def gui_load():
     try:
         import gi
         gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
-        from gi.repository import Adw, Gio, GLib, Gtk
+        from gi.repository import Adw, Gdk, Gio, GLib, Gtk
     except (ImportError, ValueError) as e:
         die(f"the GUI needs PyGObject, GTK 4 and libadwaita ({e}); Fedora: sudo dnf install python3-gobject gtk4 libadwaita")
     if not hasattr(Adw, "AlertDialog"): die("the GUI needs libadwaita 1.5 or newer")
@@ -58,6 +59,7 @@ def gui_load():
             self.content_page = Adw.NavigationPage.new(body, "winecask")
             split = Adw.NavigationSplitView(sidebar=Adw.NavigationPage.new(side, "Prefixes"), content=self.content_page)
             self.toasts.set_child(split); self.set_content(self.toasts)
+            drop = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY); drop.connect("drop", self.on_drop); self.add_controller(drop)
             self.refresh()
 
         # ---- page
@@ -69,11 +71,12 @@ def gui_load():
             page = Adw.PreferencesPage()
             g = Adw.PreferencesGroup(title="Programs"); page.add(g)
             self.info = Adw.ActionRow(title="Prefix"); g.add(self.info)
-            self.action_row(g, "Run a program", "Controllers on; options for this run in the next step", "Choose…", lambda: self.pick("Run a program", self.run_dialog))
+            self.action_row(g, "Run a program", "Controllers on; options in the next step. You can also drop a file on this window", "Choose…", lambda: self.pick("Run a program", self.run_dialog))
             self.action_row(g, "Install a program", "Offline, and only that file is visible", "Choose…", lambda: self.pick("Choose a setup file", lambda p: self.job("install", self.cur, p)))
             self.tricks = Adw.EntryRow(title="Winetricks verbs, uses the network (e.g. vcrun2022 corefonts)", show_apply_button=True)
             self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
             self.action_row(g, "Winetricks window", "Pick runtimes and fonts to install; uses the network", "Open", lambda: self.job("tricks", self.cur))
+            self.action_row(g, "Browse files", "Open this prefix's C: drive in your file manager", "Open", self.open_files)
             self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
             self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
             g = Adw.PreferencesGroup(title="Tools"); page.add(g)
@@ -104,6 +107,10 @@ def gui_load():
                 r = Adw.SwitchRow(title=title, subtitle=sub); r.connect("notify::active", self.on_switch, key); g.add(r); self.rows[key] = r
             self.display = Adw.ComboRow(title="Display", subtitle="Wayland, X11 (with a scoped cookie), either, or both", model=Gtk.StringList.new(list(GUI_DISPLAYS)))
             self.display.connect("notify::selected", self.on_display); g.add(self.display)
+            self.folder_group = Adw.PreferencesGroup(title="Folders", description="Your own folders the program can see; the rest of your home stays hidden"); page.add(self.folder_group)
+            self.folder_rows = []
+            self.folder_add = Adw.ActionRow(title="Share a folder", subtitle="You choose read only or read and write"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b: self.pick_folder()); self.folder_add.add_suffix(b); self.folder_group.add(self.folder_add)
             g = Adw.PreferencesGroup(title="Danger"); page.add(g)
             self.action_row(g, "Reset", "Delete the Wine prefix and the program's saved data; settings stay", "Reset…", lambda: self.confirm("Reset", "reset", False))
             self.action_row(g, "Remove", "Reset, then forget this prefix and its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
@@ -131,7 +138,7 @@ def gui_load():
                 self.sync.set_selected(SYNC_MODES.index(cfg["sync"]))
                 self.winver.set_selected(WINVERS.index(cfg["winver"]) + 1 if cfg["winver"] else 0)
                 for k, r in self.texts.items(): r.set_text(cfg[k])
-                self.fill_env(cfg); self.fill_programs(cfg)
+                self.fill_env(cfg); self.fill_programs(cfg); self.fill_folders(cfg)
                 self.menu.set_active(os.path.exists(os.path.join(desktop_dir(), f"winecask-{self.cur}.desktop")))
                 self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {cfg['runner'] or '(PATH)'}")
             finally: self.loading = False
@@ -181,6 +188,60 @@ def gui_load():
                 r.add_suffix(run); r.add_suffix(self.trash(lambda n=n: self.on_prog_del(n)))
                 self.prog_group.add(r); self.prog_rows.append(r)
             self.prog_group.add(self.prog_add)
+
+        def fill_folders(self, cfg):
+            for r in self.folder_rows + [self.folder_add]: self.folder_group.remove(r)
+            self.folder_rows = []
+            for key, label in (("share_ro", "read only"), ("share", "read and write")):
+                for p in cfg[key]:
+                    r = Adw.ActionRow(title=os.path.basename(p) or p, subtitle=f"{tilde(p)}, {label}", use_markup=False)
+                    if key == "share": r.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
+                    r.add_suffix(self.trash(lambda k=key, p=p: self.on_folder_del(k, p)))
+                    self.folder_group.add(r); self.folder_rows.append(r)
+            self.folder_group.add(self.folder_add)
+
+        def on_folder_add(self, path, writable):
+            if not self.cur: return
+            cfg = load_conf(self.cur); e = set_value(cfg, "share" if writable else "share_ro", path)
+            if e: self.toast(e); return
+            set_value(cfg, "share_ro" if writable else "share", "-" + path)
+            save_conf(self.cur, cfg); self.fill_folders(cfg)
+
+        def on_folder_del(self, key, path):
+            if not self.cur: return
+            cfg = load_conf(self.cur); set_value(cfg, key, "-" + path); save_conf(self.cur, cfg); self.fill_folders(cfg)
+
+        def pick_folder(self):
+            def done(dl, res):
+                try: gf = dl.select_folder_finish(res)
+                except GLib.Error: return
+                if gf.get_path() and self.cur: self.folder_dialog(gf.get_path())
+            Gtk.FileDialog(title="Choose a folder to share").select_folder(self, None, done)
+
+        def folder_dialog(self, path):
+            d = Adw.AlertDialog(heading=f"Share {os.path.basename(path) or path}?", body=f"{tilde(path)}\nRead and write lets the program change and delete files in it.")
+            d.add_response("cancel", "Cancel"); d.add_response("rw", "Read and write"); d.add_response("ro", "Read only")
+            d.set_response_appearance("rw", Adw.ResponseAppearance.DESTRUCTIVE); d.set_response_appearance("ro", Adw.ResponseAppearance.SUGGESTED)
+            d.set_default_response("ro"); d.set_close_response("cancel")
+            d.choose(self, None, lambda dl, res: (r := dl.choose_finish(res)) in ("ro", "rw") and self.on_folder_add(path, r == "rw"))
+
+        def drive_c(self):
+            d = f"{private_home(self.cur)}/.wine/drive_c" if self.cur else ""
+            return d if os.path.isdir(d) else None
+
+        def open_files(self):
+            d = self.drive_c()
+            if not d: self.toast("The prefix is not made yet; run or install something first"); return
+            def done(fl, res):
+                try: fl.launch_finish(res)
+                except GLib.Error as e: self.toast(str(e))
+            Gtk.FileLauncher.new(Gio.File.new_for_path(d)).launch(self, None, done)
+
+        def on_drop(self, _t, f, _x, _y):
+            path = f.get_path() if isinstance(f, Gio.File) else None
+            if not path or not self.cur: return False
+            if path.rsplit(".", 1)[-1].lower() not in GUI_EXTS: self.toast("Drop a Windows program (.exe, .msi, .bat, .cmd or .lnk)"); return False
+            self.run_dialog(path); return True
 
         def on_prog_add(self, path): self.save_program(path, {"dir": False, "env": ""})
 
@@ -280,7 +341,7 @@ def gui_load():
 
         def pick(self, title, cb):
             f = Gtk.FileFilter(name="Windows programs")
-            for s in ("exe", "msi", "bat", "cmd", "lnk"): f.add_suffix(s)
+            for s in GUI_EXTS: f.add_suffix(s)
             a = Gtk.FileFilter(name="All files"); a.add_pattern("*")
             fs = Gio.ListStore.new(Gtk.FileFilter); fs.append(f); fs.append(a)
             d = Gtk.FileDialog(title=title, filters=fs)

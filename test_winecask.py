@@ -886,6 +886,24 @@ class Gui(unittest.TestCase):
         w.on_prog_del("My-Game"); self.assertEqual(S.load_conf("gui1")["programs"], {}); self.assertEqual(w.prog_rows, [])
         w.sync.set_selected(0); w.winver.set_selected(0); w.rows["dxvk"].set_active(False)
 
+    def test_8_folders_and_drop(self):
+        w = self.win; self.select("gui1")
+        w.on_folder_add("/srv/a", False); w.on_folder_add("/srv/b", True)
+        c = S.load_conf("gui1"); self.assertEqual((c["share_ro"], c["share"]), (["/srv/a"], ["/srv/b"])); self.assertEqual(len(w.folder_rows), 2)
+        w.on_folder_add("/srv/a", True)
+        c = S.load_conf("gui1"); self.assertEqual((c["share_ro"], c["share"]), ([], ["/srv/b", "/srv/a"]))
+        w.on_folder_add(S.HOME, True); w.on_folder_add("/", False)
+        c = S.load_conf("gui1"); self.assertEqual(c["share"], ["/srv/b", "/srv/a"]); self.assertEqual(c["share_ro"], [])
+        self.select("gui1"); self.assertEqual(len(w.folder_rows), 2)
+        w.on_folder_del("share", "/srv/b"); w.on_folder_del("share", "/srv/a")
+        c = S.load_conf("gui1"); self.assertEqual((c["share"], c["share_ro"]), ([], [])); self.assertEqual(w.folder_rows, [])
+        seen = []; w.run_dialog = lambda p: seen.append(p)
+        try:
+            from gi.repository import Gio
+            self.assertTrue(w.on_drop(None, Gio.File.new_for_path("/x/Setup.EXE"), 0, 0)); self.assertFalse(w.on_drop(None, Gio.File.new_for_path("/x/a.txt"), 0, 0))
+        finally: del w.run_dialog
+        self.assertEqual(seen, ["/x/Setup.EXE"]); self.assertIsNone(w.drive_c())
+
 
 def iter_rows(lb):
     i = 0
