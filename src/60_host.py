@@ -79,6 +79,7 @@ def host_info(environ=None, xauth_dest=None):
     h["usb"] = os.path.isdir("/dev/bus/usb")
     h["hide_dirs"] = [d for d in HIDE_DIRS if os.path.isdir(d) and not os.path.islink(d) and not HOME.startswith(d + "/") and d != HOME]
     h["hide_files"] = sorted({f for p in HIDE_FILES for f in glob.glob(p) if os.path.isfile(f)})
+    h["resolve"] = "/run/systemd/resolve" if os.path.isdir("/run/systemd/resolve") else None
     h["hide_sys"] = os.path.isdir(HIDE_SYS)
     h["machine_id_files"] = [p for p in ("/etc/machine-id", "/var/lib/dbus/machine-id") if os.path.isfile(p) and not os.path.islink(p)]
     h["disable_userns"] = bwrap_features()[2]

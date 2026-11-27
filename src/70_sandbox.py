@@ -59,6 +59,7 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     if seccomp: a += ["--seccomp", str(seccomp_fd)]
     a += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"]
     a += ["--perms", "0700", "--dir", rt]
+    if on and host.get("resolve"): a += ["--ro-bind", host["resolve"], host["resolve"]]      # /etc/resolv.conf points here on systemd-resolved hosts
     if not on: a += ["--tmpfs", "/sys/class/net"]                      # the host's network interface names stay unseen
     if host.get("hide_sys"): a += ["--tmpfs", HIDE_SYS]
     # The real home and the other places a user keeps things are replaced by empty directories.

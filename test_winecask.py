@@ -215,6 +215,11 @@ class Sandbox(unittest.TestCase):
         self.assertNotIn("--share-net", run); self.assertNotIn("--share-net", inst); self.assertIn("--share-net", tricks)
         self.assertTrue(has(run, "--tmpfs", "/sys/class/net")); self.assertNotIn("/sys/class/net", tricks)
 
+    def test_resolver_stub_is_visible_only_with_network(self):
+        h = fake_host(resolve="/run/systemd/resolve")
+        self.assertTrue(has(self.p("tricks", host=h)[0], "--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"))
+        self.assertNotIn("/run/systemd/resolve", self.p("run", host=h)[0])
+
     def test_net_setting_and_override(self):
         self.assertIn("--share-net", self.p("run", {"net": True})[0])
         self.assertNotIn("--share-net", self.p("run", {"net": True}, net=False)[0])
