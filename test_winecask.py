@@ -913,6 +913,17 @@ class Gui(unittest.TestCase):
     def test_10_about_dialog(self):
         d = self.win.about_dialog(); self.assertEqual((d.get_application_name(), d.get_version()), ("winecask", S.VERSION)); self.assertEqual(d.get_website(), "https://github.com/outusuke/winecask"); self.assertIsNotNone(self.win.lookup_action("about"))
 
+    def test_11_installed_marks(self):
+        w = self.win; self.select("gui1")
+        self.assertEqual(S.installed_verbs("gui1"), set()); self.assertFalse(w.dep_rows["corefonts"][1].get_visible())
+        os.makedirs(f"{S.private_home('gui1')}/.wine", exist_ok=True)
+        with open(f"{S.private_home('gui1')}/.wine/winetricks.log", "w") as f: f.write("corefonts\n\n  dxvk extra\nvcrun2022\n")
+        self.assertEqual(S.installed_verbs("gui1"), {"corefonts", "dxvk", "vcrun2022"})
+        w.mark_deps()
+        self.assertTrue(w.dep_rows["corefonts"][1].get_visible()); self.assertEqual(w.dep_rows["corefonts"][0].get_label(), "Reinstall")
+        self.assertFalse(w.dep_rows["dotnet48"][1].get_visible()); self.assertEqual(w.dep_rows["dotnet48"][0].get_label(), "Install")
+        os.unlink(f"{S.private_home('gui1')}/.wine/winetricks.log"); w.mark_deps(); self.assertFalse(w.dep_rows["corefonts"][1].get_visible())
+
 
 def iter_rows(lb):
     i = 0

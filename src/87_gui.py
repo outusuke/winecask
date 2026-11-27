@@ -24,6 +24,13 @@ def gui_prefixes():
     except OSError: return []
 
 
+def installed_verbs(name):
+    """The winetricks verbs already installed in this prefix, from the log winetricks keeps inside it (a reset deletes it)."""
+    try:
+        with open(f"{private_home(name)}/.wine/winetricks.log", errors="replace") as f: return {w[0] for w in (l.split() for l in f) if w}
+    except OSError: return set()
+
+
 def gui_argv(*args):
     return [sys.executable, os.path.realpath(__file__), *args]
 
@@ -69,7 +76,7 @@ def gui_load():
         # ---- page
         def action_row(self, group, title, subtitle, label, fn):
             row = Adw.ActionRow(title=title, subtitle=subtitle); b = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
-            b.connect("clicked", lambda _b: fn()); row.add_suffix(b); group.add(row); return row
+            b.connect("clicked", lambda _b: fn()); row.add_suffix(b); row.button = b; group.add(row); return row
 
         def group(self, page, title, description=None):
             g = Adw.PreferencesGroup(title=title, description=description or ""); page.add(g); return g
@@ -101,14 +108,17 @@ def gui_load():
             for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, c))
 
             g = self.group(comps, "Dependencies", "Installed into this prefix; downloads use the network")
-            for title, sub, verb, opt in GUI_DEPS: self.action_row(g, title, sub, "Install", lambda v=verb, o=opt: self.install_dep(v, o))
+            self.dep_rows = {}
+            for title, sub, verb, opt in GUI_DEPS:
+                r = self.action_row(g, title, sub, "Install", lambda v=verb, o=opt: self.install_dep(v, o))
+                tick = Gtk.Image(icon_name="object-select-symbolic", visible=False, tooltip_text="Installed in this prefix"); r.add_prefix(tick); self.dep_rows[verb] = (r.button, tick)
             g = self.group(comps, "Fonts", "Fixes missing letters and symbols")
             self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
             self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
             g = self.group(comps, "Winetricks", "Anything else winetricks offers; uses the network")
             self.tricks = Adw.EntryRow(title="Verbs, e.g. vcrun2022 corefonts", show_apply_button=True)
             self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
-            self.action_row(g, "Winetricks window", "Pick runtimes and fonts from a list", "Open", lambda: self.job("tricks", self.cur))
+            self.action_row(g, "Winetricks window", "Pick runtimes and fonts from a list", "Open", lambda: self.job("tricks", self.cur, then=self.mark_deps))
 
             wine, launch = self.group(sets, "Wine", "Used on every run (winecask run has flags for a single run)"), self.group(sets, "Start")
             self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
@@ -160,7 +170,7 @@ def gui_load():
                 self.sync.set_selected(SYNC_MODES.index(cfg["sync"]))
                 self.winver.set_selected(WINVERS.index(cfg["winver"]) + 1 if cfg["winver"] else 0)
                 for k, r in self.texts.items(): r.set_text(cfg[k])
-                self.fill_env(cfg); self.fill_programs(cfg); self.fill_folders(cfg)
+                self.fill_env(cfg); self.fill_programs(cfg); self.fill_folders(cfg); self.mark_deps()
                 self.menu.set_active(os.path.exists(os.path.join(desktop_dir(), f"winecask-{self.cur}.desktop")))
                 self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {cfg['runner'] or '(PATH)'}")
             finally: self.loading = False
@@ -282,9 +292,14 @@ def gui_load():
             if self.loading or not self.cur: return
             self.job("desktop", *(("--default",) if row.get_active() else ("--remove",)), self.cur)
 
+        def mark_deps(self):
+            have = installed_verbs(self.cur) if self.cur else set()
+            for verb, (button, tick) in self.dep_rows.items():
+                tick.set_visible(verb in have); button.set_label("Reinstall" if verb in have else "Install")
+
         def on_tricks(self, row):
             verbs = row.get_text().split()
-            if verbs and self.cur: self.job("tricks", self.cur, *verbs)
+            if verbs and self.cur: self.job("tricks", self.cur, *verbs, then=self.mark_deps)
 
         def install_dep(self, verb, option):
             if not self.cur: return
@@ -295,7 +310,7 @@ def gui_load():
                     self.loading = True
                     try: self.rows[option].set_active(True)
                     finally: self.loading = False
-            self.job("tricks", n, verb, ok=enable if option else None)
+            self.job("tricks", n, verb, ok=enable if option else None, then=self.mark_deps)
 
         def pick_fonts(self):
             f = Gtk.FileFilter(name="Fonts")
