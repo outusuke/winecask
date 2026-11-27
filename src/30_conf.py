@@ -157,6 +157,7 @@ def program_lines(cfg):
     for n, p in cfg["programs"].items():
         out.append(f"{n:<16} {p['exe']} {p['args']}".rstrip())
         if p["workdir"]: out.append(f"{'':<16} workdir {p['workdir']}")
+        if p["dir"] == "1": out.append(f"{'':<16} dir 1 (its folder is shared read-only and it starts there)")
         out += [f"{'':<16} env {v}" for v in p["env"]]
     return out
 

@@ -35,6 +35,7 @@ def gui_load():
         def __init__(self, app):
             super().__init__(application=app, title="winecask", default_width=980, default_height=720)
             self.cur, self.loading, self.busy, self.rows = None, False, 0, {}
+            self.last_run = {"dir": False, "net": False, "env": ""}
             self.toasts = Adw.ToastOverlay()
             self.plist = Gtk.ListBox(css_classes=["navigation-sidebar"]); self.plist.connect("row-selected", self.on_select)
             add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="New prefix"); add.connect("clicked", self.on_new)
@@ -42,7 +43,9 @@ def gui_load():
             bar = Adw.HeaderBar(); bar.pack_start(add); bar.pack_end(self.spinner)
             side = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=self.plist, vexpand=True)); side.add_top_bar(bar)
             self.log_view = Gtk.TextView(editable=False, monospace=True, cursor_visible=False, top_margin=6, left_margin=8)
-            self.expander = Gtk.Expander(label="Output", child=Gtk.ScrolledWindow(child=self.log_view, min_content_height=150), margin_start=12, margin_end=12, margin_bottom=6)
+            copy = Gtk.Button(label="Copy", css_classes=["flat"], tooltip_text="Copy the output"); copy.connect("clicked", self.on_copy)
+            head = Gtk.Box(spacing=12); head.append(Gtk.Label(label="Output")); head.append(copy)
+            self.expander = Gtk.Expander(label_widget=head, expanded=True, child=Gtk.ScrolledWindow(child=self.log_view, min_content_height=150), margin_start=12, margin_end=12, margin_bottom=6)
             self.stack = Gtk.Stack()
             self.stack.add_named(self.build_page(), "page")
             self.stack.add_named(Adw.StatusPage(title="No prefixes yet", description="Press + to make one", icon_name="applications-games-symbolic"), "empty")
@@ -61,7 +64,7 @@ def gui_load():
             page = Adw.PreferencesPage()
             g = Adw.PreferencesGroup(title="Programs"); page.add(g)
             self.info = Adw.ActionRow(title="Prefix"); g.add(self.info)
-            self.action_row(g, "Run a program", "Controllers on, network as set below", "Choose…", lambda: self.pick("Run a program", lambda p: self.job("run", self.cur, p)))
+            self.action_row(g, "Run a program", "Controllers on; options for this run in the next step", "Choose…", lambda: self.pick("Run a program", self.run_dialog))
             self.action_row(g, "Install a program", "Offline, and only that file is visible", "Choose…", lambda: self.pick("Choose a setup file", lambda p: self.job("install", self.cur, p)))
             self.tricks = Adw.EntryRow(title="Winetricks verbs, uses the network (e.g. vcrun2022 corefonts)", show_apply_button=True)
             self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
@@ -170,11 +173,15 @@ def gui_load():
                 self.prog_group.add(r); self.prog_rows.append(r)
             self.prog_group.add(self.prog_add)
 
-        def on_prog_add(self, path):
+        def on_prog_add(self, path): self.save_program(path, {"dir": False, "env": ""})
+
+        def save_program(self, path, opts):
             cfg = load_conf(self.cur)
-            e = set_program(cfg, re.sub(r"[^A-Za-z0-9._-]", "-", os.path.splitext(os.path.basename(path))[0])[:48].lstrip("-._") or "program", "exe", path)
+            name = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.splitext(os.path.basename(path))[0])[:48].lstrip("-._") or "program"
+            e = set_program(cfg, name, "exe", path) or set_program(cfg, name, "dir", "1" if opts["dir"] else "0")
+            for tok in opts["env"].split(): e = e or set_program(cfg, name, "env", tok)
             if e: self.toast(e); return
-            save_conf(self.cur, cfg); self.fill_programs(cfg)
+            save_conf(self.cur, cfg); self.fill_programs(cfg); self.toast(f"Saved as {name}")
 
         def on_prog_del(self, name):
             cfg = load_conf(self.cur); cfg["programs"].pop(name, None); save_conf(self.cur, cfg); self.fill_programs(cfg)
@@ -186,6 +193,39 @@ def gui_load():
         def on_tricks(self, row):
             verbs = row.get_text().split()
             if verbs and self.cur: self.job("tricks", self.cur, *verbs)
+
+        def on_copy(self, _b):
+            b = self.log_view.get_buffer(); self.get_clipboard().set(b.get_text(b.get_start_iter(), b.get_end_iter(), False)); self.toast("Output copied")
+
+        def run_flags(self, opts):
+            """-> (flags for winecask run, error text or None) from the run dialog's choices."""
+            flags = (["--dir"] if opts["dir"] else []) + (["--net"] if opts["net"] else [])
+            for tok in opts["env"].split():
+                e = set_value(default_conf(), "setenv", tok)
+                if e: return [], e
+                flags += ["--env", tok]
+            return flags, None
+
+        def run_dialog(self, path):
+            if not self.cur: return
+            d = Adw.AlertDialog(heading=f"Run {os.path.basename(path)}", body="Options for this run only")
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            dirs = Gtk.CheckButton(label="Start in the program's folder (shares that folder read-only)", active=self.last_run["dir"])
+            net = Gtk.CheckButton(label="Allow network", active=self.last_run["net"])
+            env = Gtk.Entry(placeholder_text="NAME=value NAME2=value (optional)", text=self.last_run["env"], activates_default=True)
+            for w in (dirs, net, env): box.append(w)
+            d.set_extra_child(box)
+            d.add_response("cancel", "Cancel"); d.add_response("save", "Save as program"); d.add_response("run", "Run")
+            d.set_response_appearance("run", Adw.ResponseAppearance.SUGGESTED); d.set_default_response("run")
+            def done(dl, res):
+                r = dl.choose_finish(res)
+                if r not in ("run", "save"): return
+                self.last_run = {"dir": dirs.get_active(), "net": net.get_active(), "env": env.get_text().strip()}
+                flags, e = self.run_flags(self.last_run)
+                if e: self.toast(e); return
+                if r == "run": self.job("run", *flags, self.cur, path)
+                else: self.save_program(path, self.last_run)
+            d.choose(self, None, done)
 
         # ---- dialogs
         def on_new(self, _b):
@@ -236,6 +276,7 @@ def gui_load():
                 pr.wait_finish(res); self.busy -= 1
                 if not self.busy: self.spinner.stop()
                 rc = pr.get_exit_status()
+                if rc and args[0] == "run" and "--dir" not in args: self.log("hint: if the program can't find its own files, run it again with 'Start in the program's folder'\n")
                 self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
                 if then: then()
             def line(stream, res):

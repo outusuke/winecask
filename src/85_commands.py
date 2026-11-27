@@ -138,7 +138,7 @@ def cmd_launch(a):
     cfg = load_conf(name)
     prog = cfg["programs"].get(a[1])
     if not prog: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
-    cmd, files, dirs = target_shares(prog["exe"], o.get("--dir"))
+    cmd, files, dirs = target_shares(prog["exe"], o.get("--dir") or prog["dir"] == "1")
     sys.exit(prefix_run(name, "run", cmd + (a[2:] or shlex.split(prog["args"])), o, files, dirs, cfg=with_overrides(program_cfg(cfg, prog), o)))
 
 
@@ -239,7 +239,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|env VALUE | remove PROG"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | remove PROG"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)

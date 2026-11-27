@@ -506,6 +506,16 @@ class Commands(unittest.TestCase):
         for field in ("net", "share", "usb", "hidraw", "allow_syscall"): self.assertEqual(quiet(S.cmd_program, ["pw", "set", "g", field, "1"])[0], 1, field)
         self.assertNotIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pw", "g"])[1])
 
+    def test_saved_program_can_ask_for_its_folder_and_show_says_so(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pd"]); d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/g.exe"; open(exe, "w").close()
+        quiet(S.cmd_program, ["pd", "add", "g", exe])
+        self.assertNotIn(f"--ro-bind {d} {d}", quiet(S.cmd_launch, ["--dry-run", "pd", "g"])[1])
+        self.assertEqual(quiet(S.cmd_program, ["pd", "set", "g", "dir", "2"])[0], 1)
+        quiet(S.cmd_program, ["pd", "set", "g", "dir", "1"])
+        out = quiet(S.cmd_launch, ["--dry-run", "pd", "g"])[1]; self.assertIn(f"--ro-bind {d} {d}", out); self.assertIn(f"--chdir {d} --", out)
+        self.assertIn("dir 1", quiet(S.cmd_show, ["pd"])[1]); self.assertIn("dir 1", quiet(S.cmd_program, ["pd", "list"])[1])
+        quiet(S.cmd_program, ["pd", "set", "g", "dir", "0"]); self.assertNotIn("dir 1", quiet(S.cmd_program, ["pd", "list"])[1])
+
     def test_show_lists_options_and_programs(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "sh1"])
         for k, v in (("sync", "esync"), ("winver", "win10"), ("pre_launch", "echo hi"), ("workdir", "~/g"), ("dxvk", "1")): quiet(S.cmd_set, ["sh1", k, v])
@@ -822,6 +832,16 @@ class Gui(unittest.TestCase):
         w = self.win; done = []
         w.job("remove", "--yes", "gui2", then=lambda: (w.refresh(), done.append(1)))
         self.assertTrue(self.spin(lambda: done)); self.assertEqual(self.mine(), ["gui1"]); self.assertNotIn("gui2", [r.get_name() for r in iter_rows(w.plist)])
+
+    def test_6_run_dialog_choices_and_saving(self):
+        w = self.win; self.select("gui1")
+        self.assertEqual(w.run_flags({"dir": True, "net": True, "env": "A=1 B=2"}), (["--dir", "--net", "--env", "A=1", "--env", "B=2"], None))
+        self.assertEqual(w.run_flags({"dir": False, "net": False, "env": ""}), ([], None)); self.assertIsNotNone(w.run_flags({"dir": False, "net": False, "env": "PATH=/x"})[1])
+        w.save_program("/x/chess.exe", {"dir": True, "env": "A=1"}); p = S.load_conf("gui1")["programs"]["chess"]
+        self.assertEqual((p["exe"], p["dir"], p["env"]), ("/x/chess.exe", "1", ["A=1"]))
+        w.on_prog_del("chess")
+        done = []; w.job("run", "nope-none", "winecfg", then=lambda: done.append(1)); self.assertTrue(self.spin(lambda: done)); self.assertIn("hint:", self.text())
+        w.on_copy(None)
 
     def test_5_run_options_environment_and_programs(self):
         w = self.win; self.select("gui1")

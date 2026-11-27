@@ -4,7 +4,7 @@
 USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settings, a private home, a Wine prefix
 winecask run [options] NAME EXE                  play: controllers on, network as the prefix's net setting says
 winecask launch [options] NAME PROGRAM [ARGS]    run a program saved with 'program' (ARGS replace the saved ones)
-winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|env VALUE | remove PROG   saved programs of a prefix
+winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env VALUE | remove PROG   saved programs of a prefix
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
