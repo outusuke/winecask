@@ -18,11 +18,12 @@ def resolve_runner(setting):
     """-> (wine binary, folder to share read-only or None). Empty setting = wine from PATH. A build under your home needs sharing, because the home is hidden."""
     if not setting:
         w = shutil.which("wine") or shutil.which("wine64")
-        return (w, None) if w else (None, None)
-    c = os.path.expanduser(setting) if os.path.isabs(os.path.expanduser(setting)) else f"{RUNNERS}/{setting}"
-    w = c if os.path.isfile(c) and os.access(c, os.X_OK) else wine_in(c)
+    else:
+        c = os.path.expanduser(setting) if os.path.isabs(os.path.expanduser(setting)) else f"{RUNNERS}/{setting}"
+        w = c if os.path.isfile(c) and os.access(c, os.X_OK) else wine_in(c)
     if not w: return None, None
     root = os.path.dirname(os.path.dirname(os.path.realpath(w))) if os.path.basename(os.path.dirname(w)) == "bin" else os.path.dirname(w)
+    if (DATA + "/").startswith(root + "/"): root = os.path.dirname(os.path.realpath(w))      # never share a folder that holds the prefixes
     return w, (root if root.startswith(HOME + "/") else None)
 
 

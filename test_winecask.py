@@ -382,6 +382,13 @@ class Runners(unittest.TestCase):
         w = fake_runner(tempfile.mkdtemp(prefix="sysw."))
         self.assertEqual(S.resolve_runner(w), (w, None))
 
+    def test_wine_from_path_under_the_home_is_shared(self):
+        old = os.environ["PATH"]; self.addCleanup(os.environ.__setitem__, "PATH", old)
+        w = fake_runner(f"{TMP}/mywine"); os.environ["PATH"] = f"{os.path.dirname(w)}:{old}"
+        self.assertEqual(S.resolve_runner(""), (w, f"{TMP}/mywine"))
+        w = fake_runner(f"{TMP}/.local"); os.environ["PATH"] = f"{os.path.dirname(w)}:{old}"
+        self.assertEqual(S.resolve_runner(""), (w, f"{TMP}/.local/bin"))
+
     def make_tar(self, entries, name="wine-9.0.tar.xz"):
         p = f"{TMP}/{name}"
         with tarfile.open(p, "w:xz") as t:
