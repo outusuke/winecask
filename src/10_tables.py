@@ -91,6 +91,11 @@ SETTINGS_HELP = {
     "pre_launch": "shell command run inside the sandbox before every 'run'; if it fails nothing starts",
 }
 
+# Fonts: what "copy host fonts" copies into a prefix, and where it looks.
+FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
+FONT_EXTS = (".ttf", ".otf", ".ttc")
+FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts", f"{HOME}/.local/share/fonts", f"{HOME}/.fonts")
+
 # What the doctor compares against.
 MAP_COUNT_WANT = 1048576        # vm.max_map_count; some games crash below it
 NOFILE_WANT = 524288            # hard open-file limit esync wants

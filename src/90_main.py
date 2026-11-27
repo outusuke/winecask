@@ -5,6 +5,7 @@ USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settin
 winecask run [options] NAME EXE                  play: controllers on, network as the prefix's net setting says
 winecask launch [options] NAME PROGRAM [ARGS]    run a program saved with 'program' (ARGS replace the saved ones)
 winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env VALUE | remove PROG   saved programs of a prefix
+winecask fonts NAME [FILE|FAMILY...]             copy font files (or host families like DejaVu) into the prefix; no argument lists them
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
@@ -18,7 +19,7 @@ winecask runner list | add ARCHIVE [NAME]        Wine builds under ~/.local/shar
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "env": cmd_env, "install": cmd_install, "tricks": cmd_tricks, "desktop": cmd_desktop, "gui": cmd_gui, "shell": cmd_shell, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "desktop": cmd_desktop, "gui": cmd_gui, "shell": cmd_shell, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner}
 
 

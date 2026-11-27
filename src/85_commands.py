@@ -257,6 +257,34 @@ def cmd_program(a):
     save_conf(name, cfg)
 
 
+def host_fonts(query):
+    """Font files on this computer: the file itself, or those whose name starts with a family such as DejaVu."""
+    if os.path.isfile(query): return [query] if query.lower().endswith(FONT_EXTS) else []
+    key, out = re.sub(r"[^a-z0-9]", "", query.lower()), []
+    for d in FONT_DIRS:
+        for root, _, files in os.walk(d, followlinks=True):
+            out += [os.path.join(root, n) for n in sorted(files) if n.lower().endswith(FONT_EXTS) and re.sub(r"[^a-z0-9]", "", n.lower()).startswith(key)]
+    return out
+
+
+def cmd_fonts(a):
+    if not a: die("usage: winecask fonts NAME [FILE|FAMILY...]   (copies font files, or every font of a family such as DejaVu, into the prefix; no argument lists them)")
+    name = check_name(a[0]); load_conf(name)
+    drive = f"{private_home(name)}/.wine/drive_c"
+    dest = f"{drive}/windows/Fonts"
+    if not os.path.isdir(drive): die(f"the prefix of {name} isn't made yet (winecask run {name} winecfg)")
+    if len(a) == 1:
+        print("\n".join(sorted(os.listdir(dest))) if os.path.isdir(dest) else ""); return
+    n = 0
+    for q in a[1:]:
+        found = host_fonts(q)
+        if not found: warn(f"{q}: no such font file or family on this computer")
+        os.makedirs(dest, exist_ok=True)
+        for src in found: shutil.copyfile(src, f"{dest}/{os.path.basename(src)}"); n += 1
+    print(f"copied {n} font file(s) into the prefix")
+    if not n: sys.exit(1)
+
+
 def cmd_set(a):
     if len(a) < 3: die("usage: winecask set NAME KEY VALUE   (winecask show NAME lists the keys)")
     name = check_name(a[0])

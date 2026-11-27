@@ -7,6 +7,11 @@ GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline;
                 ("hidraw", "Raw HID devices", "Some controllers need it (/dev/hidraw*)"), ("usb", "USB devices", "Wider than hidraw: only if a device needs it"),
                 ("compat32", "32-bit programs", "Allow i386 code on 64-bit Wine"))
 GUI_DISPLAYS = ("auto", "wayland", "x11", "both")
+GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", None),
+            ("Visual C++ 2015-2022", "Needed by many games and apps", "vcrun2022", None),
+            (".NET Framework 4.8", "Large download, takes a while", "dotnet48", None),
+            ("DXVK", "Direct3D 9-11 over Vulkan (needs a Vulkan GPU); turns the DXVK option on", "dxvk", "dxvk"),
+            ("VKD3D-Proton", "Direct3D 12 over Vulkan (needs a Vulkan GPU); turns its option on", "vkd3d", "vkd3d"))
 GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must be in the prefix (winetricks dxvk)"),
                     ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"))
 GUI_RUN_TEXTS = (("winedebug", "WINEDEBUG (empty: -all)"), ("workdir", "Start folder (/path or ~/folder)"), ("pre_launch", "Command to run in the sandbox before each run"))
@@ -73,6 +78,10 @@ def gui_load():
             self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
             g = Adw.PreferencesGroup(title="Tools"); page.add(g)
             for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, c))
+            g = Adw.PreferencesGroup(title="Dependencies", description="Installed into this prefix; downloads use the network"); page.add(g)
+            for title, sub, verb, opt in GUI_DEPS: self.action_row(g, title, sub, "Install", lambda v=verb, o=opt: self.install_dep(v, o))
+            self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}; fixes missing letters and symbols", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
+            self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
             g = Adw.PreferencesGroup(title="Run options", description="Used on every run (winecask run has flags for a single run)"); page.add(g)
             for key, title, sub in GUI_RUN_SWITCHES:
                 r = Adw.SwitchRow(title=title, subtitle=sub); r.connect("notify::active", self.on_switch, key); g.add(r); self.rows[key] = r
@@ -194,6 +203,28 @@ def gui_load():
             verbs = row.get_text().split()
             if verbs and self.cur: self.job("tricks", self.cur, *verbs)
 
+        def install_dep(self, verb, option):
+            if not self.cur: return
+            n = self.cur
+            def enable():
+                cfg = load_conf(n); set_value(cfg, option, "1"); save_conf(n, cfg)
+                if self.cur == n:
+                    self.loading = True
+                    try: self.rows[option].set_active(True)
+                    finally: self.loading = False
+            self.job("tricks", n, verb, ok=enable if option else None)
+
+        def pick_fonts(self):
+            f = Gtk.FileFilter(name="Fonts")
+            for s in ("ttf", "otf", "ttc"): f.add_suffix(s)
+            fs = Gio.ListStore.new(Gtk.FileFilter); fs.append(f)
+            def done(dl, res):
+                try: files = dl.open_multiple_finish(res)
+                except GLib.Error: return
+                paths = [files.get_item(i).get_path() for i in range(files.get_n_items())]
+                if paths and self.cur: self.job("fonts", self.cur, *paths)
+            Gtk.FileDialog(title="Choose font files", filters=fs).open_multiple(self, None, done)
+
         def on_copy(self, _b):
             b = self.log_view.get_buffer(); self.get_clipboard().set(b.get_text(b.get_start_iter(), b.get_end_iter(), False)); self.toast("Output copied")
 
@@ -266,7 +297,7 @@ def gui_load():
             buf = self.log_view.get_buffer(); buf.insert(buf.get_end_iter(), text)
             self.log_view.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
 
-        def job(self, *args, then=None):
+        def job(self, *args, then=None, ok=None):
             self.log(f"$ winecask {' '.join(args)}\n"); self.expander.set_expanded(True)
             try: p = Gio.Subprocess.new(gui_argv(*args), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
             except GLib.Error as e: self.toast(str(e)); return
@@ -278,6 +309,7 @@ def gui_load():
                 rc = pr.get_exit_status()
                 if rc and args[0] == "run" and "--dir" not in args: self.log("hint: if the program can't find its own files, run it again with 'Start in the program's folder'\n")
                 self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
+                if ok and rc == 0: ok()
                 if then: then()
             def line(stream, res):
                 try: text, _n = stream.read_line_finish_utf8(res)

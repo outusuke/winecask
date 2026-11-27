@@ -548,6 +548,22 @@ class Commands(unittest.TestCase):
         finally:
             S.run_sandbox = old; os.environ.pop("WV", None)
 
+    def test_fonts_copy_files_and_families(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ft"])
+        self.assertEqual(quiet(S.cmd_fonts, ["ft", "x.ttf"])[0], 1)                       # no prefix yet
+        dest = f"{S.private_home('ft')}/.wine/drive_c/windows/Fonts"; os.makedirs(f"{S.private_home('ft')}/.wine/drive_c")
+        src = tempfile.mkdtemp(dir=TMP)
+        for n in ("DejaVuSans.ttf", "DejaVuSerif-Bold.ttf", "NotoSansSymbols2-Regular.ttf", "Other.ttf", "DejaVuSans.txt"): open(f"{src}/{n}", "w").write(n)
+        old = S.FONT_DIRS; S.FONT_DIRS = (src,)
+        try:
+            code, out, _ = quiet(S.cmd_fonts, ["ft", "DejaVu", "Noto Sans Symbols"])
+            self.assertEqual(code, 0); self.assertIn("copied 3", out)
+            self.assertEqual(sorted(os.listdir(dest)), ["DejaVuSans.ttf", "DejaVuSerif-Bold.ttf", "NotoSansSymbols2-Regular.ttf"])
+            self.assertEqual(quiet(S.cmd_fonts, ["ft", f"{src}/Other.ttf"])[0], 0); self.assertTrue(os.path.exists(f"{dest}/Other.ttf"))
+            code, _, err = quiet(S.cmd_fonts, ["ft", "Nonexistent", f"{src}/DejaVuSans.txt"]); self.assertEqual(code, 1); self.assertIn("no such font", err)
+            self.assertIn("Other.ttf", quiet(S.cmd_fonts, ["ft"])[1])
+        finally: S.FONT_DIRS = old
+
     def test_unknown_prefix_and_bad_name(self):
         self.assertEqual(quiet(S.cmd_run, ["--dry-run", "nope", "winecfg"])[0], 1); self.assertEqual(quiet(S.cmd_run, ["../x", "winecfg"])[0], 1)
 
@@ -842,6 +858,19 @@ class Gui(unittest.TestCase):
         w.on_prog_del("chess")
         done = []; w.job("run", "nope-none", "winecfg", then=lambda: done.append(1)); self.assertTrue(self.spin(lambda: done)); self.assertIn("hint:", self.text())
         w.on_copy(None)
+
+    def test_7_follow_up_runs_only_after_success(self):
+        w = self.win; seen = []
+        w.job("--version", ok=lambda: seen.append("ok"), then=lambda: seen.append("then")); self.assertTrue(self.spin(lambda: len(seen) == 2))
+        w.job("tricks", "nope-none", "x", ok=lambda: seen.append("bad"), then=lambda: seen.append("then2")); self.assertTrue(self.spin(lambda: len(seen) == 3))
+        self.assertEqual(seen, ["ok", "then", "then2"])
+        self.select("gui1"); calls = []; real = w.job; w.job = lambda *a, ok=None, **k: calls.append((a, ok))
+        try: w.install_dep("dxvk", "dxvk"); w.install_dep("corefonts", None)
+        finally: w.job = real
+        self.assertEqual([c[0] for c in calls], [("tricks", "gui1", "dxvk"), ("tricks", "gui1", "corefonts")]); self.assertIsNone(calls[1][1])
+        self.assertFalse(S.load_conf("gui1")["dxvk"]); calls[0][1]()
+        self.assertTrue(S.load_conf("gui1")["dxvk"]); self.assertTrue(w.rows["dxvk"].get_active())
+        w.rows["dxvk"].set_active(False)
 
     def test_5_run_options_environment_and_programs(self):
         w = self.win; self.select("gui1")
