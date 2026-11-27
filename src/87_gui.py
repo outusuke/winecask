@@ -6,6 +6,7 @@ GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline;
                 ("gpu", "GPU", "Direct rendering (OpenGL, Vulkan)"), ("sound", "Sound", "PipeWire / PulseAudio"),
                 ("hidraw", "Raw HID devices", "Some controllers need it (/dev/hidraw*)"), ("usb", "USB devices", "Wider than hidraw: only if a device needs it"),
                 ("compat32", "32-bit programs", "Allow i386 code on 64-bit Wine"))
+GUI_URL = "https://github.com/outusuke/winecask"
 GUI_EXTS = ("exe", "msi", "bat", "cmd", "lnk")
 GUI_DISPLAYS = ("auto", "wayland", "x11", "both")
 GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", None),
@@ -46,7 +47,9 @@ def gui_load():
             self.plist = Gtk.ListBox(css_classes=["navigation-sidebar"]); self.plist.connect("row-selected", self.on_select)
             add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="New prefix"); add.connect("clicked", self.on_new)
             self.spinner = Gtk.Spinner()
-            bar = Adw.HeaderBar(); bar.pack_start(add); bar.pack_end(self.spinner)
+            menu = Gio.Menu(); menu.append("About winecask", "win.about")
+            bar = Adw.HeaderBar(); bar.pack_start(add); bar.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu")); bar.pack_end(self.spinner)
+            about = Gio.SimpleAction.new("about", None); about.connect("activate", lambda *_: self.about_dialog().present(self)); self.add_action(about)
             side = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=self.plist, vexpand=True)); side.add_top_bar(bar)
             self.log_view = Gtk.TextView(editable=False, monospace=True, cursor_visible=False, top_margin=6, left_margin=8)
             copy = Gtk.Button(label="Copy", css_classes=["flat"], tooltip_text="Copy the output"); copy.connect("clicked", self.on_copy)
@@ -304,6 +307,10 @@ def gui_load():
                 paths = [files.get_item(i).get_path() for i in range(files.get_n_items())]
                 if paths and self.cur: self.job("fonts", self.cur, *paths)
             Gtk.FileDialog(title="Choose font files", filters=fs).open_multiple(self, None, done)
+
+        def about_dialog(self):
+            return Adw.AboutDialog(application_name="winecask", version=VERSION, license_type=Gtk.License.GPL_3_0, developer_name="outusuke",
+                                   website=GUI_URL, issue_url=f"{GUI_URL}/issues", comments="Run Windows programs with Wine in a bubblewrap sandbox: one private home and Wine prefix per program")
 
         def on_copy(self, _b):
             b = self.log_view.get_buffer(); self.get_clipboard().set(b.get_text(b.get_start_iter(), b.get_end_iter(), False)); self.toast("Output copied")

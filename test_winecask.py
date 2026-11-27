@@ -910,6 +910,9 @@ class Gui(unittest.TestCase):
         self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "hidraw", "usb", "compat32", "dxvk", "vkd3d"]))
         self.assertTrue(w.switcher.get_visible())
 
+    def test_10_about_dialog(self):
+        d = self.win.about_dialog(); self.assertEqual((d.get_application_name(), d.get_version()), ("winecask", S.VERSION)); self.assertEqual(d.get_website(), "https://github.com/outusuke/winecask"); self.assertIsNotNone(self.win.lookup_action("about"))
+
 
 def iter_rows(lb):
     i = 0
