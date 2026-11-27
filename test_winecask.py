@@ -904,6 +904,12 @@ class Gui(unittest.TestCase):
         finally: del w.run_dialog
         self.assertEqual(seen, ["/x/Setup.EXE"]); self.assertIsNone(w.drive_c())
 
+    def test_9_settings_are_grouped_into_tabs(self):
+        w = self.win; pages = w.views.get_pages()
+        self.assertEqual([pages.get_item(i).get_title() for i in range(pages.get_n_items())], ["Programs", "Components", "Settings", "Sandbox"])
+        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "hidraw", "usb", "compat32", "dxvk", "vkd3d"]))
+        self.assertTrue(w.switcher.get_visible())
+
 
 def iter_rows(lb):
     i = 0

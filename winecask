@@ -1147,7 +1147,8 @@ def gui_load():
             self.stack = Gtk.Stack()
             self.stack.add_named(self.build_page(), "page")
             self.stack.add_named(Adw.StatusPage(title="No prefixes yet", description="Press + to make one", icon_name="applications-games-symbolic"), "empty")
-            body = Adw.ToolbarView(content=self.stack); body.add_top_bar(Adw.HeaderBar()); body.add_bottom_bar(self.expander)
+            self.switcher = Adw.ViewSwitcher(stack=self.views, policy=Adw.ViewSwitcherPolicy.WIDE)
+            body = Adw.ToolbarView(content=self.stack); body.add_top_bar(Adw.HeaderBar(title_widget=self.switcher)); body.add_bottom_bar(self.expander)
             self.content_page = Adw.NavigationPage.new(body, "winecask")
             split = Adw.NavigationSplitView(sidebar=Adw.NavigationPage.new(side, "Prefixes"), content=self.content_page)
             self.toasts.set_child(split); self.set_content(self.toasts)
@@ -1159,54 +1160,71 @@ def gui_load():
             row = Adw.ActionRow(title=title, subtitle=subtitle); b = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: fn()); row.add_suffix(b); group.add(row); return row
 
+        def group(self, page, title, description=None):
+            g = Adw.PreferencesGroup(title=title, description=description or ""); page.add(g); return g
+
+        def switch_rows(self, g, keys):
+            for key, title, sub in (x for x in GUI_SWITCHES + GUI_RUN_SWITCHES if x[0] in keys):
+                r = Adw.SwitchRow(title=title, subtitle=sub); r.connect("notify::active", self.on_switch, key); g.add(r); self.rows[key] = r
+
         def build_page(self):
-            page = Adw.PreferencesPage()
-            g = Adw.PreferencesGroup(title="Programs"); page.add(g)
+            self.views = Adw.ViewStack()
+            progs, comps, sets, box = (Adw.PreferencesPage() for _ in range(4))
+            for pg, name, title, icon in ((progs, "programs", "Programs", "applications-games-symbolic"), (comps, "components", "Components", "system-software-install-symbolic"),
+                                          (sets, "settings", "Settings", "emblem-system-symbolic"), (box, "sandbox", "Sandbox", "security-high-symbolic")):
+                self.views.add_titled_with_icon(pg, name, title, icon)
+
+            g = self.group(progs, "Run")
             self.info = Adw.ActionRow(title="Prefix"); g.add(self.info)
             self.action_row(g, "Run a program", "Controllers on; options in the next step. You can also drop a file on this window", "Choose…", lambda: self.pick("Run a program", self.run_dialog))
             self.action_row(g, "Install a program", "Offline, and only that file is visible", "Choose…", lambda: self.pick("Choose a setup file", lambda p: self.job("install", self.cur, p)))
-            self.tricks = Adw.EntryRow(title="Winetricks verbs, uses the network (e.g. vcrun2022 corefonts)", show_apply_button=True)
-            self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
-            self.action_row(g, "Winetricks window", "Pick runtimes and fonts to install; uses the network", "Open", lambda: self.job("tricks", self.cur))
-            self.action_row(g, "Browse files", "Open this prefix's C: drive in your file manager", "Open", self.open_files)
-            self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
-            self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
-            g = Adw.PreferencesGroup(title="Tools"); page.add(g)
-            for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, c))
-            g = Adw.PreferencesGroup(title="Dependencies", description="Installed into this prefix; downloads use the network"); page.add(g)
-            for title, sub, verb, opt in GUI_DEPS: self.action_row(g, title, sub, "Install", lambda v=verb, o=opt: self.install_dep(v, o))
-            self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}; fixes missing letters and symbols", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
-            self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
-            g = Adw.PreferencesGroup(title="Run options", description="Used on every run (winecask run has flags for a single run)"); page.add(g)
-            for key, title, sub in GUI_RUN_SWITCHES:
-                r = Adw.SwitchRow(title=title, subtitle=sub); r.connect("notify::active", self.on_switch, key); g.add(r); self.rows[key] = r
-            self.sync = Adw.ComboRow(title="Synchronization", subtitle="esync, fsync and off also keep /dev/ntsync out of the sandbox", model=Gtk.StringList.new(list(SYNC_MODES)))
-            self.sync.connect("notify::selected", self.on_sync); g.add(self.sync)
-            self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
-            self.winver.connect("notify::selected", self.on_winver); g.add(self.winver)
-            self.texts = {}
-            for key, title in GUI_RUN_TEXTS:
-                r = Adw.EntryRow(title=title, show_apply_button=True); r.connect("apply", self.on_text, key); g.add(r); self.texts[key] = r
-            self.env_group = Adw.PreferencesGroup(title="Environment variables", description="NAME=value, for every run of this prefix"); page.add(self.env_group)
-            self.env_rows = []
-            self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add(self.env_add)
-            self.prog_group = Adw.PreferencesGroup(title="Saved programs", description="Run by name with: winecask launch NAME PROGRAM"); page.add(self.prog_group)
+            self.prog_group = self.group(progs, "Saved programs", "Run by name with: winecask launch NAME PROGRAM")
             self.prog_rows = []
             self.prog_add = Adw.ActionRow(title="Save a program", subtitle="Pick an .exe; arguments and variables per program: winecask program"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: self.pick("Choose a program", self.on_prog_add)); self.prog_add.add_suffix(b); self.prog_group.add(self.prog_add)
-            g = Adw.PreferencesGroup(title="Sandbox", description="What the program may use"); page.add(g)
-            for key, title, sub in GUI_SWITCHES:
-                r = Adw.SwitchRow(title=title, subtitle=sub); r.connect("notify::active", self.on_switch, key); g.add(r); self.rows[key] = r
+            g = self.group(progs, "Files")
+            self.action_row(g, "Browse files", "Open this prefix's C: drive in your file manager", "Open", self.open_files)
+            self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
+            self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
+            g = self.group(progs, "Tools", "Wine's own programs, run inside this prefix")
+            for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, c))
+
+            g = self.group(comps, "Dependencies", "Installed into this prefix; downloads use the network")
+            for title, sub, verb, opt in GUI_DEPS: self.action_row(g, title, sub, "Install", lambda v=verb, o=opt: self.install_dep(v, o))
+            g = self.group(comps, "Fonts", "Fixes missing letters and symbols")
+            self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
+            self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
+            g = self.group(comps, "Winetricks", "Anything else winetricks offers; uses the network")
+            self.tricks = Adw.EntryRow(title="Verbs, e.g. vcrun2022 corefonts", show_apply_button=True)
+            self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
+            self.action_row(g, "Winetricks window", "Pick runtimes and fonts from a list", "Open", lambda: self.job("tricks", self.cur))
+
+            wine, launch = self.group(sets, "Wine", "Used on every run (winecask run has flags for a single run)"), self.group(sets, "Start")
+            self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
+            self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
+            self.sync = Adw.ComboRow(title="Synchronization", subtitle="esync, fsync and off also keep /dev/ntsync out of the sandbox", model=Gtk.StringList.new(list(SYNC_MODES)))
+            self.sync.connect("notify::selected", self.on_sync); wine.add(self.sync)
+            self.switch_rows(wine, ("dxvk", "vkd3d"))
+            self.texts = {}
+            for key, title in GUI_RUN_TEXTS:
+                r = Adw.EntryRow(title=title, show_apply_button=True); r.connect("apply", self.on_text, key); (wine if key == "winedebug" else launch).add(r); self.texts[key] = r
+            self.env_group = self.group(sets, "Environment variables", "NAME=value, for every run of this prefix")
+            self.env_rows = []
+            self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add(self.env_add)
+            g = self.group(sets, "Danger")
+            self.action_row(g, "Reset", "Delete the Wine prefix and the program's saved data; settings stay", "Reset…", lambda: self.confirm("Reset", "reset", False))
+            self.action_row(g, "Remove", "Reset, then forget this prefix and its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
+
+            self.switch_rows(self.group(box, "Access", "What the program may use"), ("net", "gpu", "sound"))
+            g = self.group(box, "Display")
             self.display = Adw.ComboRow(title="Display", subtitle="Wayland, X11 (with a scoped cookie), either, or both", model=Gtk.StringList.new(list(GUI_DISPLAYS)))
             self.display.connect("notify::selected", self.on_display); g.add(self.display)
-            self.folder_group = Adw.PreferencesGroup(title="Folders", description="Your own folders the program can see; the rest of your home stays hidden"); page.add(self.folder_group)
+            self.folder_group = self.group(box, "Folders", "Your own folders the program can see; the rest of your home stays hidden")
             self.folder_rows = []
             self.folder_add = Adw.ActionRow(title="Share a folder", subtitle="You choose read only or read and write"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: self.pick_folder()); self.folder_add.add_suffix(b); self.folder_group.add(self.folder_add)
-            g = Adw.PreferencesGroup(title="Danger"); page.add(g)
-            self.action_row(g, "Reset", "Delete the Wine prefix and the program's saved data; settings stay", "Reset…", lambda: self.confirm("Reset", "reset", False))
-            self.action_row(g, "Remove", "Reset, then forget this prefix and its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
-            return page
+            self.switch_rows(self.group(box, "Devices and compatibility", "Each one widens what the sandbox lets through"), ("hidraw", "usb", "compat32"))
+            return self.views
 
         # ---- list and selection
         def refresh(self, select=None):
@@ -1215,6 +1233,7 @@ def gui_load():
             for n in names:
                 ready = os.path.isdir(private_home(n) + "/.wine")
                 self.plist.append(Adw.ActionRow(title=n, subtitle="ready" if ready else "prefix not made yet", name=n))
+            self.switcher.set_visible(bool(names))
             if not names: self.cur = None; self.stack.set_visible_child_name("empty"); return
             self.stack.set_visible_child_name("page")
             i = names.index(keep) if keep in names else 0
