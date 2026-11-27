@@ -754,6 +754,7 @@ def cmd_tricks(a):
     if not wt: die("winetricks not found: install it (it is a script), then try again")
     if len(a) == 1 and not (shutil.which("zenity") or shutil.which("kdialog")): die("the winetricks window needs zenity or kdialog installed")
     cfg = load_conf(name)
+    if len(a) == 1 and cfg["display"] == "auto": cfg["display"] = "both"      # winetricks opens its window only when DISPLAY is set
     wine, share = need_wine(cfg)
     sys.exit(run_sandbox(name, cfg, "tricks", [wt] + a[1:], o, wine=wine, share=share))
 

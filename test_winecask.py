@@ -330,6 +330,15 @@ class Commands(unittest.TestCase):
     def setUp(self):
         self.w = fake_runner(f"{S.RUNNERS}/cmd-r")
 
+    def fake_tools(self):
+        bin_ = tempfile.mkdtemp(dir=TMP)
+        for n in ("winetricks", "zenity"):
+            with open(f"{bin_}/{n}", "w") as f: f.write("#!/bin/sh\n")
+            os.chmod(f"{bin_}/{n}", 0o755)
+        old = os.environ["PATH"]; os.environ["PATH"] = f"{bin_}:{old}"
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        return bin_
+
     def test_create_set_show_list(self):
         code, out, _ = quiet(S.cmd_create, ["--runner", "cmd-r", "--dry-run", "t1"])
         self.assertEqual(code, 0); self.assertIn("wineboot", out); self.assertFalse(os.path.exists(S.conf_path("t1")))
@@ -350,13 +359,8 @@ class Commands(unittest.TestCase):
 
     def test_tricks_without_verbs_opens_the_window(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t4"])
-        bin_ = tempfile.mkdtemp(dir=TMP)
-        for n in ("winetricks", "zenity"):
-            with open(f"{bin_}/{n}", "w") as f: f.write("#!/bin/sh\n")
-            os.chmod(f"{bin_}/{n}", 0o755)
-        old = os.environ["PATH"]; os.environ["PATH"] = f"{bin_}:{old}"
-        try: code, out, _ = quiet(S.cmd_tricks, ["--dry-run", "t4"])
-        finally: os.environ["PATH"] = old
+        bin_ = self.fake_tools()
+        code, out, _ = quiet(S.cmd_tricks, ["--dry-run", "t4"])
         self.assertEqual(code, 0); self.assertTrue(out.strip().endswith(f"{bin_}/winetricks"), out)
         self.assertEqual(quiet(S.cmd_tricks, [])[0], 1)
 
@@ -366,6 +370,13 @@ class Commands(unittest.TestCase):
         out = quiet(S.cmd_run, ["--dry-run", "--dir", "t5", exe])[1]
         self.assertIn(f"--chdir {d} --", out)
         self.assertIn(f"--chdir {TMP}", quiet(S.cmd_run, ["--dry-run", "t5", exe])[1])
+
+    def test_tricks_window_gets_x11_even_on_wayland(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t6"])
+        self.fake_tools(); seen = []; old = S.run_sandbox; S.run_sandbox = lambda n, cfg, *a, **k: seen.append(cfg["display"]) or 0
+        try: quiet(S.cmd_tricks, ["t6"]); quiet(S.cmd_tricks, ["t6", "corefonts"])
+        finally: S.run_sandbox = old
+        self.assertEqual(seen, ["both", "auto"])
 
     def test_unknown_prefix_and_bad_name(self):
         self.assertEqual(quiet(S.cmd_run, ["--dry-run", "nope", "winecfg"])[0], 1); self.assertEqual(quiet(S.cmd_run, ["../x", "winecfg"])[0], 1)
