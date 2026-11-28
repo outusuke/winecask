@@ -1790,6 +1790,16 @@ def saved_file_paths(found, limit=200):
     return [g[3] for g in saved_groups(found)][:limit]
 
 
+def saved_overview(name, found):
+    """One folder with a link to each program folder's saved files, so Show files opens a single window."""
+    d = f"{prefix_root(name)}/saved-files"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+    for x in found:
+        base = os.path.basename(x["folder"].rstrip("/")) or "folder"; n, k = base, 2
+        while os.path.lexists(f"{d}/{n}"): n = f"{base}-{k}"; k += 1
+        os.symlink(f"{x['dir']}/upper", f"{d}/{n}")
+    return d
+
+
 def saved_files_body(found):
     replaces = sum(1 for x in found for i in overlay_files(x) if i[1] == "replaces")
     text = ("Programs started in their own folder saved these files in the prefix; the original folders are unchanged. "
@@ -2383,8 +2393,7 @@ def gui_load():
                 self.toast(dir_result_text(lines, folder), *undo, extra=("Open folder", lambda: self.open_path(folder)) if folder and undo else None)
             def done(dl, res):
                 r = dl.choose_finish(res)
-                if r == "show":
-                    for f in found: self.open_path(f"{f['dir']}/upper")
+                if r == "show": self.open_path(f"{found[0]['dir']}/upper" if len(found) == 1 else saved_overview(n, found))
                 if r in ("clear", "recover"): self.job("dir", "--yes", n, r, then=self.refresh, report=report)
             d.choose(self, None, done)
 

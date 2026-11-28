@@ -700,6 +700,12 @@ class Commands(unittest.TestCase):
         self.assertEqual(S.saved_files_rows(found, now=t + 90), [("puz/", "3 files · 1 KiB · replaces 1 file · newest 1 min ago", "replaces"), ("top.db", "New file · 1 KiB · 1 min ago", "new")])
         self.assertEqual(S.saved_file_paths(found), [f"{up}/puz", f"{up}/top.db"]); self.assertIn("replaces 1 file already", S.saved_files_body(found))
 
+    def test_saved_overview_is_one_folder_of_links(self):
+        a, b = (tempfile.mkdtemp(dir=TMP) for _ in range(2)); [os.makedirs(f"{d}/game") for d in (a, b)]
+        for d in (f"{a}/game", f"{b}/game"): S.ensure_overlay("ovo", d)
+        found = S.overlay_folders("ovo"); d = S.saved_overview("ovo", found); d = S.saved_overview("ovo", found)
+        self.assertEqual(sorted(os.listdir(d)), ["game", "game-2"]); self.assertEqual(sorted(os.readlink(f"{d}/{n}") for n in os.listdir(d)), sorted(f"{x['dir']}/upper" for x in found))
+
     def test_saved_files_dialog_texts(self):
         real = tempfile.mkdtemp(dir=TMP); open(f"{real}/a.txt", "w").write("old"); S.ensure_overlay("ov5", real); up = f"{S.overlay_dir('ov5', real)}/upper"
         for n in ("a.txt", "b.txt"): open(f"{up}/{n}", "w").write("xyz")
