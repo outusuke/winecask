@@ -45,7 +45,7 @@ def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait, hu
     if cfg["sound"] and host.get("pulse"): env["PULSE_SERVER"] = f"unix:{rt}/pulse/native"
     env.update(passed_env(environ))
     if hud:
-        env["MANGOHUD"] = "1"
+        env["MANGOHUD"] = "1"; env["MANGOHUD_DLSYM"] = "1"
         if host.get("mangohud_conf"): env["MANGOHUD_CONFIGFILE"] = f"{rt}/MangoHud.conf"
     if cfg["winedebug"]: env["WINEDEBUG"] = cfg["winedebug"]
     env.setdefault("WINEDEBUG", WINE_DEBUG_DEFAULT)
@@ -125,5 +125,5 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     a += ["--chdir", cwd or (home + wd[1:] if wd.startswith("~") else wd) or home, "--"]
     if pre: a += [SH, "-c", PRE + (WRAP if wait else 'exec "$@"'), "winecask", pre]
     else: a += [SH, "-c", WRAP, "winecask"] if wait else []
-    a += list(command)
+    a += (["mangohud"] if hud and host.get("mangohud_bin") else []) + list(command)
     return a, notes

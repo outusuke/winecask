@@ -80,7 +80,7 @@ SETTINGS_HELP = {
     "dir": "0/1: programs start in their own folder (like --dir on every run). Saves there go to this prefix and the originals are never changed; the program can read the whole folder",
     "dxvk": "0/1: DXVK DLL overrides (d3d9, d3d10core, d3d11, dxgi = native,builtin); the DLLs must be in the prefix (winecask tricks NAME dxvk)",
     "vkd3d": "0/1: VKD3D-Proton DLL overrides (d3d12, d3d12core = native,builtin); the DLLs must be in the prefix",
-    "mangohud": "0/1: MangoHud overlay while playing (Vulkan games, so with DXVK or VKD3D-Proton); your MangoHud.conf is used when there is one",
+    "mangohud": "0/1: MangoHud overlay while playing (OpenGL and Vulkan games); your MangoHud.conf is used when there is one",
     "share": "folder shared read-write: winecask set NAME share /games   (a value starting with - removes it)",
     "share_ro": "folder shared read-only",
     "allow_syscall": "let one blocked system call through (userfaultfd, io_uring, mbind...)",

@@ -40,7 +40,7 @@ def vulkan_row():
 
 def mangohud_row():
     layers = [p for d in VULKAN_LAYER_DIRS for p in glob.glob(f"{d}/*[Mm]ango[Hh]ud*.json")]
-    if layers or shutil.which("mangohud"): return "OK", "MangoHud found: winecask set NAME mangohud 1 (needs Vulkan, so DXVK or VKD3D-Proton)"
+    if layers or shutil.which("mangohud"): return "OK", "MangoHud found: winecask set NAME mangohud 1"
     return "NOTE", "MangoHud not installed: the mangohud setting does nothing without it (package mangohud)"
 
 

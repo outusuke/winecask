@@ -81,6 +81,7 @@ def host_info(environ=None, xauth_dest=None):
     h["video"] = sorted(glob.glob("/dev/video*"))
     xc = env.get("XDG_CONFIG_HOME") or f"{HOME}/.config"
     h["mangohud_conf"] = f"{xc}/MangoHud/MangoHud.conf" if os.path.isfile(f"{xc}/MangoHud/MangoHud.conf") else None
+    h["mangohud_bin"] = bool(shutil.which("mangohud"))
     h["cups"] = "/run/cups/cups.sock" if os.path.exists("/run/cups/cups.sock") else None
     h["hide_dirs"] = [d for d in HIDE_DIRS if os.path.isdir(d) and not os.path.islink(d) and not HOME.startswith(d + "/") and d != HOME]
     h["hide_files"] = sorted({f for p in HIDE_FILES for f in glob.glob(p) if os.path.isfile(f)})

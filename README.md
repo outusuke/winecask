@@ -64,7 +64,7 @@ Needs Python 3.8+, `bubblewrap` and a Wine; `winetricks` is optional.
 - No D-Bus, so no portals or file chooser from inside; put needed folders in `share`.
 - Wayland access is all-or-nothing; X11 clients are not isolated from each other.
 - No Steam, Proton or anti-cheat games.
-- DXVK, VKD3D and MangoHud are untested (the development machine has no Vulkan GPU).
+- DXVK, VKD3D and MangoHud (OpenGL and Vulkan) are untested (the development machine has no Vulkan GPU).
 
 This limits what a careless installer or game can reach. It is not a guarantee against determined malware, so don't run programs you know are malicious.
 

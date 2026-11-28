@@ -18,7 +18,7 @@ GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", No
             ("VKD3D-Proton", "Direct3D 12 over Vulkan (needs a Vulkan GPU); turns its option on", "vkd3d", "vkd3d"))
 GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must be in the prefix (winetricks dxvk)"),
                     ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"),
-                    ("mangohud", "MangoHud", "Performance overlay for Vulkan games (DXVK or VKD3D-Proton); needs MangoHud installed on this computer"))
+                    ("mangohud", "MangoHud", "Performance overlay for OpenGL and Vulkan games; needs MangoHud installed on this computer"))
 def runner_choices(current):
     """-> (labels, values, selected index) of the Wine build list: System Wine first, installed builds, then a custom setting that is neither."""
     system, names = resolve_runner("")[0], list_runners()

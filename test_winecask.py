@@ -336,7 +336,9 @@ class Sandbox(unittest.TestCase):
         a = self.p(cfg={"mangohud": True}, host=fake_host(mangohud_conf=conf))[0]
         self.assertTrue(has(a, "--setenv", "MANGOHUD", "1")); self.assertTrue(has(a, "--setenv", "MANGOHUD_CONFIGFILE", "/run/user/1000/MangoHud.conf"))
         self.assertTrue(has(a, "--ro-bind", conf, "/run/user/1000/MangoHud.conf"))
-        a = self.p(cfg={"mangohud": True})[0]; self.assertTrue(has(a, "--setenv", "MANGOHUD", "1")); self.assertNotIn("MANGOHUD_CONFIGFILE", a)
+        a = self.p(cfg={"mangohud": True})[0]; self.assertTrue(has(a, "--setenv", "MANGOHUD", "1")); self.assertNotIn("MANGOHUD_CONFIGFILE", a); self.assertEqual(a[-2:], ["/w/bin/wine", "x.exe"])
+        a = self.p(cfg={"mangohud": True}, host=fake_host(mangohud_bin=True))[0]; self.assertTrue(has(a, "--setenv", "MANGOHUD_DLSYM", "1")); self.assertEqual(a[-3:], ["mangohud", "/w/bin/wine", "x.exe"])
+        self.assertEqual(self.p(host=fake_host(mangohud_bin=True))[0][-2:], ["/w/bin/wine", "x.exe"])
         for a in (self.p(host=fake_host(mangohud_conf=conf))[0], self.p("install", cfg={"mangohud": True}, host=fake_host(mangohud_conf=conf))[0]):
             self.assertNotIn("MANGOHUD", a); self.assertNotIn("MANGOHUD_CONFIGFILE", a)
 
