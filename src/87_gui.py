@@ -651,7 +651,8 @@ def gui_load():
             folder = found[0]["folder"] if len(found) == 1 else None
             d.set_response_enabled("show", folder is not None)
             def report(lines):
-                self.toast(dir_result_text(lines, folder), *(("Undo", lambda: self.job("dir", "--yes", n, "undo", then=self.refresh)) if "recovered" in "".join(lines) else ()))
+                undo = ("Undo", lambda: self.job("dir", "--yes", n, "undo", then=self.refresh)) if "recovered" in "".join(lines) else ()
+                self.toast(dir_result_text(lines, folder), *undo, extra=("Open folder", lambda: self.open_path(folder)) if folder and undo else None)
             def done(dl, res):
                 r = dl.choose_finish(res)
                 if r == "show": self.open_path(f"{found[0]['dir']}/upper")
@@ -692,8 +693,11 @@ def gui_load():
             d.open(self, None, done)
 
         # ---- jobs: run winecask itself, stream its output into the log
-        def toast(self, text, button=None, then=None):
+        def toast(self, text, button=None, then=None, extra=None):
             t = Adw.Toast(title=text)
+            if extra:
+                box = Gtk.Box(spacing=12); box.append(Gtk.Label(label=text, wrap=True, xalign=0, hexpand=True)); b = Gtk.Button(label=extra[0], css_classes=["flat"])
+                b.connect("clicked", lambda _b: (extra[1](), t.dismiss())); box.append(b); t.set_custom_title(box)
             if button: t.set_button_label(button); t.set_timeout(10); t.connect("button-clicked", lambda _t: then())
             self.toasts.add_toast(t)
 
