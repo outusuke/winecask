@@ -499,9 +499,17 @@ def gui_load():
             except GLib.Error as e: self.toast(str(e)); return
             self.busy += 1; self.spinner.start()
             n0 = self.cur; before = overlay_summary(n0) if n0 and args[0] in ("run", "launch") else None
-            out = Gio.DataInputStream.new(p.get_stdout_pipe()); seen = []
+            out = Gio.DataInputStream.new(p.get_stdout_pipe()); seen = []; live = {"on": before is not None, "told": False}
+            def saved_toast():
+                self.toast("The program saved files in its folder; they are kept in the prefix", "Recover…", lambda: self.confirm("Recover", "dir", False, "recover", "This copies the saved files into the real program folders of"))
+            def tick():
+                if live["on"] and not live["told"] and n0 == self.cur:
+                    after = overlay_summary(n0)
+                    if after != before: live["told"] = True; saved_toast()
+                return live["on"]
+            if before is not None: GLib.timeout_add_seconds(LIVE_POLL, tick)
             def end(pr, res):
-                pr.wait_finish(res); self.busy -= 1
+                pr.wait_finish(res); self.busy -= 1; live["on"] = False
                 if not self.busy: self.spinner.stop()
                 rc = pr.get_exit_status()
                 if rc and args[0] == "run" and "--dir" not in args: self.log("hint: if the program can't find its own files, run it again with 'Start in the program's folder'\n")
@@ -510,7 +518,7 @@ def gui_load():
                 if again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
                 else: self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
                 after = overlay_summary(n0) if before is not None else None
-                if after and after != before and n0 == self.cur: self.toast("The program saved files in its folder; they are kept in the prefix", "Recover…", lambda: self.confirm("Recover", "dir", False, "recover", "This copies the saved files into the real program folders of"))
+                if after and after != before and n0 == self.cur and not live["told"]: saved_toast()
                 if ok and rc == 0: ok()
                 if then: then()
                 self.poll()

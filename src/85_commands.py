@@ -70,6 +70,20 @@ def overlay_notes(name, dirs):
             for x in overlay_folders(name) if x["folder"] in dirs and (x["files"] or x["gone"])]
 
 
+def wait_notifying(p, name, dirs, poll=LIVE_POLL):
+    """Wait for p; the first time a program folder gains saved changes while it runs, say so."""
+    seen = {x["folder"]: (x["files"], x["gone"]) for x in overlay_folders(name)} if dirs else None
+    told = set()
+    while True:
+        try: return p.wait(timeout=poll)
+        except subprocess.TimeoutExpired:
+            if seen is None: continue
+            for x in overlay_folders(name):
+                f = x["folder"]
+                if f in dirs and f not in told and (x["files"], x["gone"]) != seen.get(f, (0, 0)):
+                    told.add(f); warn(f"{f}: the program saved files; they go to the prefix, not the folder (winecask dir {name} list | recover)")
+
+
 def overlay_line(o):
     n = f"{o['files']} changed, {o['gone']} deleted" if o["files"] or o["gone"] else "no changes"
     return f"{o['folder']}  {n}, {o['size'] // 1024} KiB in {tilde(o['dir'])}/upper"
@@ -104,7 +118,7 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
     argv[argv.index("--seccomp") + 1] = str(f.fileno())
     try:
         p = subprocess.Popen(argv, pass_fds=[f.fileno()])
-        try: return p.wait()
+        try: return wait_notifying(p, name, dirs) if host.get("overlay") else p.wait()
         except KeyboardInterrupt:
             p.terminate(); return p.wait()
     finally:

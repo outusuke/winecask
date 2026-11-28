@@ -105,6 +105,8 @@ SETTINGS_HELP = {
     "pre_launch": "shell command run inside the sandbox before every 'run'; if it fails nothing starts",
 }
 
+LIVE_POLL = 5                    # seconds between looks at the saved changes of a running program
+
 # Fonts: what "copy host fonts" copies into a prefix, and where it looks.
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
 FONT_EXTS = (".ttf", ".otf", ".ttc")
@@ -982,6 +984,20 @@ def overlay_notes(name, dirs):
             for x in overlay_folders(name) if x["folder"] in dirs and (x["files"] or x["gone"])]
 
 
+def wait_notifying(p, name, dirs, poll=LIVE_POLL):
+    """Wait for p; the first time a program folder gains saved changes while it runs, say so."""
+    seen = {x["folder"]: (x["files"], x["gone"]) for x in overlay_folders(name)} if dirs else None
+    told = set()
+    while True:
+        try: return p.wait(timeout=poll)
+        except subprocess.TimeoutExpired:
+            if seen is None: continue
+            for x in overlay_folders(name):
+                f = x["folder"]
+                if f in dirs and f not in told and (x["files"], x["gone"]) != seen.get(f, (0, 0)):
+                    told.add(f); warn(f"{f}: the program saved files; they go to the prefix, not the folder (winecask dir {name} list | recover)")
+
+
 def overlay_line(o):
     n = f"{o['files']} changed, {o['gone']} deleted" if o["files"] or o["gone"] else "no changes"
     return f"{o['folder']}  {n}, {o['size'] // 1024} KiB in {tilde(o['dir'])}/upper"
@@ -1016,7 +1032,7 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
     argv[argv.index("--seccomp") + 1] = str(f.fileno())
     try:
         p = subprocess.Popen(argv, pass_fds=[f.fileno()])
-        try: return p.wait()
+        try: return wait_notifying(p, name, dirs) if host.get("overlay") else p.wait()
         except KeyboardInterrupt:
             p.terminate(); return p.wait()
     finally:
@@ -1917,9 +1933,17 @@ def gui_load():
             except GLib.Error as e: self.toast(str(e)); return
             self.busy += 1; self.spinner.start()
             n0 = self.cur; before = overlay_summary(n0) if n0 and args[0] in ("run", "launch") else None
-            out = Gio.DataInputStream.new(p.get_stdout_pipe()); seen = []
+            out = Gio.DataInputStream.new(p.get_stdout_pipe()); seen = []; live = {"on": before is not None, "told": False}
+            def saved_toast():
+                self.toast("The program saved files in its folder; they are kept in the prefix", "Recover…", lambda: self.confirm("Recover", "dir", False, "recover", "This copies the saved files into the real program folders of"))
+            def tick():
+                if live["on"] and not live["told"] and n0 == self.cur:
+                    after = overlay_summary(n0)
+                    if after != before: live["told"] = True; saved_toast()
+                return live["on"]
+            if before is not None: GLib.timeout_add_seconds(LIVE_POLL, tick)
             def end(pr, res):
-                pr.wait_finish(res); self.busy -= 1
+                pr.wait_finish(res); self.busy -= 1; live["on"] = False
                 if not self.busy: self.spinner.stop()
                 rc = pr.get_exit_status()
                 if rc and args[0] == "run" and "--dir" not in args: self.log("hint: if the program can't find its own files, run it again with 'Start in the program's folder'\n")
@@ -1928,7 +1952,7 @@ def gui_load():
                 if again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
                 else: self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
                 after = overlay_summary(n0) if before is not None else None
-                if after and after != before and n0 == self.cur: self.toast("The program saved files in its folder; they are kept in the prefix", "Recover…", lambda: self.confirm("Recover", "dir", False, "recover", "This copies the saved files into the real program folders of"))
+                if after and after != before and n0 == self.cur and not live["told"]: saved_toast()
                 if ok and rc == 0: ok()
                 if then: then()
                 self.poll()

@@ -523,6 +523,19 @@ class Commands(unittest.TestCase):
         self.assertEqual(len(notes), 1); self.assertIn("/g: 1 saved file(s)", notes[0]); self.assertIn("dir ov4 recover", notes[0])
         self.assertEqual(S.overlay_notes("ov4", ["/h"]), []); self.assertEqual(S.overlay_summary("ov4"), (1, 0))
 
+    def test_live_notice_while_the_program_runs(self):
+        S.ensure_overlay("ln", "/g"); S.ensure_overlay("ln", "/h")
+        class Proc:
+            def __init__(self): self.n = 0
+            def wait(self, timeout=None):
+                self.n += 1
+                if self.n == 2: open(f"{S.overlay_dir('ln', '/g')}/upper/s.dat", "w").close()
+                if self.n < 5: raise subprocess.TimeoutExpired("x", timeout)
+                return 3
+        code, _, err = quiet(lambda: self.assertEqual(S.wait_notifying(Proc(), "ln", ["/g", "/h"], poll=0.01), 3))
+        self.assertEqual(err.count("saved files"), 1); self.assertIn("/g:", err); self.assertIn("dir ln list", err)
+        self.assertEqual(quiet(lambda: S.wait_notifying(Proc(), "ln", [], poll=0.01))[2], "")
+
     def test_reset_and_remove_clear_overlays(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov2"])
         S.ensure_overlay("ov2", "/games/a")
@@ -1259,6 +1272,17 @@ class Gui(unittest.TestCase):
         self.assertEqual(calls, [("stop", "--all"), ("stop", "--pid", "4242")])
         w.show_runs([]); self.assertFalse(w.stop_all.get_visible()); self.assertFalse(w.run_group.get_visible()); self.assertEqual(w.run_rows, {}); self.assertNotIn("running", w.prefix_rows["gui1"].get_subtitle())
         self.assertIsNotNone(w.lookup_action("doctor"))
+
+    def test_14_saved_files_are_announced_while_the_job_runs(self):
+        w = self.win; self.select("gui1"); calls = []; real, argv, poll = w.toast, S.gui_argv, S.LIVE_POLL
+        w.toast = lambda text, button=None, then=None: calls.append(text); S.gui_argv = lambda *a: ["sleep", "3"]; S.LIVE_POLL = 1
+        try:
+            S.ensure_overlay("gui1", "/g"); done = []; w.job("run", "gui1", "x", then=lambda: done.append(1))
+            open(f"{S.overlay_dir('gui1', '/g')}/upper/s.dat", "w").close()
+            self.assertTrue(self.spin(lambda: calls)); self.assertFalse(done)
+            self.assertTrue(self.spin(lambda: done))
+        finally: w.toast, S.gui_argv, S.LIVE_POLL = real, argv, poll
+        self.assertEqual([c for c in calls if "saved files" in c], [calls[0]])
 
     def test_13_failed_run_offers_wine_errors(self):
         w = self.win; self.select("gui1"); calls = []; real = w.toast

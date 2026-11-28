@@ -94,6 +94,8 @@ SETTINGS_HELP = {
     "pre_launch": "shell command run inside the sandbox before every 'run'; if it fails nothing starts",
 }
 
+LIVE_POLL = 5                    # seconds between looks at the saved changes of a running program
+
 # Fonts: what "copy host fonts" copies into a prefix, and where it looks.
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
 FONT_EXTS = (".ttf", ".otf", ".ttc")
