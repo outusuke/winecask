@@ -921,6 +921,31 @@ class Desktop(unittest.TestCase):
         if v: self.assertEqual(subprocess.run([v, f], capture_output=True, text=True).returncode, 0)
         self.assertEqual(quiet(S.cmd_desktop, ["--remove", "dsk"])[0], 0); self.assertFalse(os.path.exists(f))
 
+    def test_self_install_copies_and_adds_the_menu_entry(self):
+        dest, entry = f"{TMP}/.local/bin/winecask", f"{self.xdg}/applications/{S.APP_ID}.desktop"
+        self.assertEqual(quiet(S.cmd_self_install, ["--dry-run"])[0], 0); self.assertFalse(os.path.exists(dest)); self.assertFalse(os.path.exists(entry))
+        for _ in range(2):                                                         # again: replaces, no error
+            code, out, err = quiet(S.cmd_self_install, []); self.assertEqual(code, 0, err)
+        with open(dest, "rb") as a, open(os.path.join(ROOT, "winecask"), "rb") as b: self.assertEqual(a.read(), b.read())
+        self.assertTrue(os.access(dest, os.X_OK)); self.assertFalse(os.path.exists(dest + ".new"))
+        with open(entry) as fh: text = fh.read()
+        self.assertEqual(self.exec_args(text)[1:], [dest, "gui"]); self.assertIn(f"StartupWMClass={S.APP_ID}", text); self.assertNotIn("NoDisplay", text)
+        v = shutil.which("desktop-file-validate")
+        if v: self.assertEqual(subprocess.run([v, entry], capture_output=True, text=True).returncode, 0)
+        self.assertNotEqual(quiet(S.cmd_self_install, ["extra"])[0], 0)
+        self.assertEqual(quiet(S.cmd_self_install, ["--remove"])[0], 0); self.assertFalse(os.path.exists(dest)); self.assertFalse(os.path.exists(entry))
+        self.assertEqual(quiet(S.cmd_self_install, ["--remove"])[0], 0)
+
+    def test_no_command_opens_the_window_when_there_is_a_display(self):
+        seen, real, env = [], S.cmd_gui, dict(os.environ)
+        try:
+            S.cmd_gui = lambda a: seen.append(a)
+            os.environ.pop("WAYLAND_DISPLAY", None); os.environ.pop("DISPLAY", None)
+            self.assertIn("winecask create", quiet(S.main, [])[1]); self.assertEqual(seen, [])
+            os.environ["DISPLAY"] = ":0"; quiet(S.main, []); self.assertEqual(seen, [[]])
+            quiet(S.main, ["--help"]); self.assertEqual(seen, [[]])
+        finally: S.cmd_gui = real; os.environ.clear(); os.environ.update(env)
+
     def test_needs_an_existing_prefix(self):
         self.assertNotEqual(quiet(S.cmd_desktop, ["nope"])[0], 0)
         self.assertFalse(os.path.exists(f"{self.xdg}/applications/winecask-nope.desktop"))

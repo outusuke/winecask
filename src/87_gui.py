@@ -473,6 +473,6 @@ def gui_load():
 def cmd_gui(a):
     if a: die("usage: winecask gui   (a window to make prefixes, run and install programs, and change sandbox settings)")
     Adw, Window = gui_load()
-    app = Adw.Application(application_id="org.winecask.Gui")
+    app = Adw.Application(application_id=APP_ID)
     app.connect("activate", lambda ap: (ap.props.active_window or Window(ap)).present())
     sys.exit(app.run([sys.argv[0]]))

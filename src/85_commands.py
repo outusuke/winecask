@@ -210,6 +210,34 @@ def cmd_desktop(a):
     else: print(f"to make double-click use it: winecask desktop --default {name}")
 
 
+def app_desktop_text(script):
+    ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} gui".replace("\\", "\\\\")
+    return (f"[Desktop Entry]\nType=Application\nName=winecask\nComment=Run Windows programs with Wine in a bubblewrap sandbox\nExec={ex}\nIcon=wine\n"
+            f"Terminal=false\nCategories=Game;Emulator;\nStartupWMClass={APP_ID}\nStartupNotify=true\n")
+
+
+def cmd_self_install(a):
+    o, a = parse_args(a, ("--remove", "--dry-run"))
+    if a: die("usage: winecask self-install [--remove] [--dry-run]   (copies winecask to ~/.local/bin and adds the GUI to the application menu)")
+    dest = f"{HOME}/.local/bin/winecask"
+    entry = os.path.join(desktop_dir(), f"{APP_ID}.desktop")
+    src = os.path.realpath(__file__)
+    if o.get("--remove"):
+        for p in (dest, entry):
+            if os.path.lexists(p): os.unlink(p); print(f"removed {tilde(p)}")
+    else:
+        text = app_desktop_text(dest)
+        if o.get("--dry-run"): print(f"copy {src} to {dest}\n# {entry}\n{text}", end=""); return
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.realpath(dest) != src:
+            shutil.copyfile(src, dest + ".new"); os.chmod(dest + ".new", 0o755); os.replace(dest + ".new", dest)
+        os.makedirs(desktop_dir(), exist_ok=True)
+        write_atomic(entry, text)
+        print(f"copied winecask to {tilde(dest)}\nadded winecask to the application menu ({tilde(entry)})")
+        if os.path.dirname(dest) not in os.environ.get("PATH", "").split(":"): print(f"{tilde(os.path.dirname(dest))} is not on your PATH; the menu entry works without it")
+    if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+
+
 def cmd_shell(a):
     o, a = parse_args(a, ("--dry-run", "--net"), ("--profile",))
     if len(a) != 1: die("usage: winecask shell [--profile install|run|tricks] [--net] NAME   (a shell inside the sandbox, to look around)")

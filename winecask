@@ -105,6 +105,7 @@ SETTINGS_HELP = {
 # Fonts: what "copy host fonts" copies into a prefix, and where it looks.
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
 FONT_EXTS = (".ttf", ".otf", ".ttc")
+APP_ID = "org.winecask.Gui"
 VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d")
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts", f"{HOME}/.local/share/fonts", f"{HOME}/.fonts")
 
@@ -1086,6 +1087,34 @@ def cmd_desktop(a):
     else: print(f"to make double-click use it: winecask desktop --default {name}")
 
 
+def app_desktop_text(script):
+    ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} gui".replace("\\", "\\\\")
+    return (f"[Desktop Entry]\nType=Application\nName=winecask\nComment=Run Windows programs with Wine in a bubblewrap sandbox\nExec={ex}\nIcon=wine\n"
+            f"Terminal=false\nCategories=Game;Emulator;\nStartupWMClass={APP_ID}\nStartupNotify=true\n")
+
+
+def cmd_self_install(a):
+    o, a = parse_args(a, ("--remove", "--dry-run"))
+    if a: die("usage: winecask self-install [--remove] [--dry-run]   (copies winecask to ~/.local/bin and adds the GUI to the application menu)")
+    dest = f"{HOME}/.local/bin/winecask"
+    entry = os.path.join(desktop_dir(), f"{APP_ID}.desktop")
+    src = os.path.realpath(__file__)
+    if o.get("--remove"):
+        for p in (dest, entry):
+            if os.path.lexists(p): os.unlink(p); print(f"removed {tilde(p)}")
+    else:
+        text = app_desktop_text(dest)
+        if o.get("--dry-run"): print(f"copy {src} to {dest}\n# {entry}\n{text}", end=""); return
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.realpath(dest) != src:
+            shutil.copyfile(src, dest + ".new"); os.chmod(dest + ".new", 0o755); os.replace(dest + ".new", dest)
+        os.makedirs(desktop_dir(), exist_ok=True)
+        write_atomic(entry, text)
+        print(f"copied winecask to {tilde(dest)}\nadded winecask to the application menu ({tilde(entry)})")
+        if os.path.dirname(dest) not in os.environ.get("PATH", "").split(":"): print(f"{tilde(os.path.dirname(dest))} is not on your PATH; the menu entry works without it")
+    if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+
+
 def cmd_shell(a):
     o, a = parse_args(a, ("--dry-run", "--net"), ("--profile",))
     if len(a) != 1: die("usage: winecask shell [--profile install|run|tricks] [--net] NAME   (a shell inside the sandbox, to look around)")
@@ -1721,7 +1750,7 @@ def gui_load():
 def cmd_gui(a):
     if a: die("usage: winecask gui   (a window to make prefixes, run and install programs, and change sandbox settings)")
     Adw, Window = gui_load()
-    app = Adw.Application(application_id="org.winecask.Gui")
+    app = Adw.Application(application_id=APP_ID)
     app.connect("activate", lambda ap: (ap.props.active_window or Window(ap)).present())
     sys.exit(app.run([sys.argv[0]]))
 
@@ -1735,7 +1764,8 @@ winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix'
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
 winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler (opens files with 'run NAME')
-winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings
+winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings (no command at all opens it)
+winecask self-install [--remove]                 copy winecask to ~/.local/bin and add the window to the application menu
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
 winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, compat32, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
@@ -1744,7 +1774,7 @@ winecask runner list | add ARCHIVE [NAME]        Wine builds under ~/.local/shar
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "desktop": cmd_desktop, "gui": cmd_gui, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "desktop": cmd_desktop, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner}
 
 
@@ -1775,6 +1805,7 @@ def command_help(cmd):
 
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
+    if not a and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")): cmd_gui([]); return
     if not a or a[0] in ("-h", "--help", "help"): print(USAGE); return
     if a[0] in ("-V", "--version", "version"): print(f"winecask {VERSION}"); return
     if a[0] == "doctor": sys.exit(doctor())
