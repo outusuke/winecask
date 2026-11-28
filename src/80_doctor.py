@@ -88,6 +88,7 @@ def doctor_checks():
     rows.append(fonts_row())
     rows += winetricks_rows()
     if h["hidraw"]: rows.append(("NOTE", f"{len(h['hidraw'])} /dev/hidraw* device(s): pads Wine reads raw need 'winecask set NAME hidraw 1', which also exposes raw keyboards to that prefix"))
+    if h["video"]: rows.append(("NOTE", f"{len(h['video'])} /dev/video* device(s): webcams need 'winecask set NAME webcam 1'"))
     if os.geteuid() == 0: rows.append(("FAIL", "running as root: winecask refuses; use a normal user"))
     return rows
 

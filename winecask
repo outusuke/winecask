@@ -58,7 +58,7 @@ HIDE_FILES = ("/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/sudoers", "/e
 HIDE_SYS = "/sys/devices/virtual/dmi/id"       # serial numbers of the machine
 
 # Prefix settings (key=value files in ~/.config/winecask/NAME.conf).
-SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "dir": False, "dxvk": False, "vkd3d": False}
+SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False}
 LISTS = ("share", "share_ro", "allow_syscall", "setenv")
 SYNC_MODES = ("auto", "ntsync", "esync", "fsync", "off")
 WINVERS = ("win11", "win10", "win81", "win8", "win7", "vista", "win2008r2", "win2008", "win2003", "winxp", "win2k", "winme", "win98", "win95", "nt40")
@@ -77,7 +77,7 @@ VKD3D_DLLS = ("d3d12", "d3d12core")
 # Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
 PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?"}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
-RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--debug"), ("--env",))
+RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--debug"), ("--env",))
 OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--debug": "winedebug"}
 SETTINGS_HELP = {
     "net": "0/1: network while playing (installs have none, winetricks has it)",
@@ -85,6 +85,8 @@ SETTINGS_HELP = {
     "sound": "0/1: PipeWire / PulseAudio sockets",
     "hidraw": "0/1: /dev/hidraw* for pads that Wine reads raw (PlayStation, Switch...). Also exposes raw keyboards: only for games you trust",
     "usb": "0/1: /dev/bus/usb (USB devices, dongles). Everything on the bus is reachable",
+    "webcam": "0/1: /dev/video* (webcams, capture cards) while playing. Every video device on the machine is reachable",
+    "print": "0/1: the CUPS socket (/run/cups/cups.sock) while playing: the program can use your printers and list their jobs",
     "compat32": "0/1: allow 32-bit (i386) code; needed by 32-bit Wine builds and old 32-bit games",
     "dir": "0/1: programs start in their own folder (like --dir on every run). Saves there go to this prefix and the originals are never changed; the program can read the whole folder",
     "dxvk": "0/1: DXVK DLL overrides (d3d9, d3d10core, d3d11, dxgi = native,builtin); the DLLs must be in the prefix (winecask tricks NAME dxvk)",
@@ -575,6 +577,8 @@ def host_info(environ=None, xauth_dest=None):
     h["udev"] = os.path.isdir("/run/udev")
     h["hidraw"] = sorted(glob.glob("/dev/hidraw*"))
     h["usb"] = os.path.isdir("/dev/bus/usb")
+    h["video"] = sorted(glob.glob("/dev/video*"))
+    h["cups"] = "/run/cups/cups.sock" if os.path.exists("/run/cups/cups.sock") else None
     h["hide_dirs"] = [d for d in HIDE_DIRS if os.path.isdir(d) and not os.path.islink(d) and not HOME.startswith(d + "/") and d != HOME]
     h["hide_files"] = sorted({f for p in HIDE_FILES for f in glob.glob(p) if os.path.isfile(f)})
     h["resolve"] = "/run/systemd/resolve" if os.path.isdir("/run/systemd/resolve") else None
@@ -687,6 +691,8 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
         if host.get("udev"): a += ["--ro-bind", "/run/udev", "/run/udev"]
         if cfg["hidraw"]:
             for d in host.get("hidraw", []): a += ["--dev-bind", d, d]
+        if cfg["webcam"]:
+            for d in host.get("video", []): a += ["--dev-bind", d, d]
         if cfg["usb"] and host.get("usb"): a += ["--dev-bind", "/dev/bus/usb", "/dev/bus/usb"]
     # Sockets.
     if wl: a += ["--ro-bind", host["wayland"][0], f"{rt}/{host['wayland'][1]}"]
@@ -694,6 +700,7 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
         a += ["--ro-bind", host["x11"]["socket"], host["x11"]["socket"]]
         if host["x11"].get("xauth"): a += ["--ro-bind", host["x11"]["xauth"], f"{rt}/xauth"]
         else: notes.append("X11 with no cookie of yours for this display: the program may be refused")
+    if p["input"] and cfg["print"] and host.get("cups"): a += ["--ro-bind", host["cups"], host["cups"]]
     if cfg["sound"]:
         if host.get("pipewire"): a += ["--ro-bind", host["pipewire"], f"{rt}/pipewire-0"]
         if host.get("pulse"): a += ["--ro-bind", host["pulse"], f"{rt}/pulse/native"]
@@ -895,6 +902,7 @@ def doctor_checks():
     rows.append(fonts_row())
     rows += winetricks_rows()
     if h["hidraw"]: rows.append(("NOTE", f"{len(h['hidraw'])} /dev/hidraw* device(s): pads Wine reads raw need 'winecask set NAME hidraw 1', which also exposes raw keyboards to that prefix"))
+    if h["video"]: rows.append(("NOTE", f"{len(h['video'])} /dev/video* device(s): webcams need 'winecask set NAME webcam 1'"))
     if os.geteuid() == 0: rows.append(("FAIL", "running as root: winecask refuses; use a normal user"))
     return rows
 
@@ -1066,6 +1074,11 @@ def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
                        pre=cfg["pre_launch"] if profile == "run" else None)
 
 
+def want_dir(o, saved):
+    if o.get("--dir") and o.get("--no-dir"): die("--dir and --no-dir contradict each other")
+    return bool(o.get("--dir") or (saved and not o.get("--no-dir")))
+
+
 def target_shares(arg, dir_share):
     cmd, f = wine_command(arg)
     d = os.path.dirname(f) if f and dir_share else None
@@ -1092,7 +1105,7 @@ def cmd_run(a):
     if len(a) < 2: die("usage: winecask run [options] NAME PROGRAM.exe|COMMAND [args]   (winecask run --help lists the options)")
     name = check_name(a[0])
     cfg = with_overrides(load_conf(name), o)
-    cmd, files, dirs = target_shares(a[1], o.get("--dir") or cfg["dir"])
+    cmd, files, dirs = target_shares(a[1], want_dir(o, cfg["dir"]))
     sys.exit(prefix_run(name, "run", cmd + a[2:], o, files, dirs, cfg=cfg))
 
 
@@ -1103,7 +1116,7 @@ def cmd_launch(a):
     cfg = load_conf(name)
     prog = cfg["programs"].get(a[1])
     if not prog: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
-    cmd, files, dirs = target_shares(prog["exe"], o.get("--dir") or prog["dir"] == "1" or cfg["dir"])
+    cmd, files, dirs = target_shares(prog["exe"], want_dir(o, prog["dir"] == "1" or cfg["dir"]))
     sys.exit(prefix_run(name, "run", cmd + (a[2:] or shlex.split(prog["args"])), o, files, dirs, cfg=with_overrides(program_cfg(cfg, prog), o)))
 
 
@@ -1333,6 +1346,8 @@ def cmd_set(a):
     if err: die(err)
     if a[1] in ("share", "share_ro") and not a[2].startswith("-") and not os.path.isdir(os.path.expanduser(a[2])): warn(f"{a[2]} does not exist (yet); bubblewrap fails while a shared folder is missing")
     if a[1] == "workdir" and cfg["workdir"] and not os.path.isdir(workdir_on_host(name, cfg["workdir"])): warn(f"{cfg['workdir']} does not exist (yet); bubblewrap fails while the start folder is missing")
+    if a[1] == "webcam" and cfg["webcam"]: warn("webcam=1 lets this prefix use every video device (webcams, capture cards)")
+    if a[1] == "print" and cfg["print"]: warn("print=1 gives this prefix your CUPS socket: it can print and see print jobs")
     if a[1] == "hidraw" and cfg["hidraw"]: warn("hidraw=1 also lets this prefix read every raw keyboard and mouse; use it only for games you trust")
     save_conf(name, cfg)
 
@@ -1409,6 +1424,7 @@ GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline;
                 ("dir", "Start programs in their own folder", "Saves there go to this prefix and the originals are never changed; a program can read its whole folder (Open With uses it too)"),
                 ("gpu", "GPU", "Direct rendering (OpenGL, Vulkan)"), ("sound", "Sound", "PipeWire / PulseAudio"),
                 ("hidraw", "Raw HID devices", "Some controllers need it (/dev/hidraw*)"), ("usb", "USB devices", "Wider than hidraw: only if a device needs it"),
+                ("webcam", "Webcams", "Every video device (/dev/video*) while playing"), ("print", "Printing", "Gives the program your CUPS socket"),
                 ("compat32", "32-bit programs", "Allow i386 code on 64-bit Wine"))
 GUI_URL = "https://github.com/outusuke/winecask"
 GUI_EXTS = ("exe", "msi", "bat", "cmd", "lnk")
@@ -1591,7 +1607,7 @@ def gui_load():
             self.folder_rows = []
             self.folder_add = Adw.ActionRow(title="Share a folder", subtitle="You choose read only or read and write"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: self.pick_folder()); self.folder_add.add_suffix(b); self.folder_group.add(self.folder_add)
-            self.switch_rows(self.group(box, "Devices and compatibility", "Each one widens what the sandbox lets through"), ("hidraw", "usb", "compat32"))
+            self.switch_rows(self.group(box, "Devices and compatibility", "Each one widens what the sandbox lets through"), ("hidraw", "usb", "webcam", "print", "compat32"))
             return self.views
 
         # ---- list and selection
@@ -1949,7 +1965,7 @@ winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler 
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings (no command at all opens it)
 winecask self-install [--remove]                 copy winecask to ~/.local/bin and add the window to the application menu
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
-winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, compat32, dir, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
+winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
 winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
 winecask runner list | add ARCHIVE [NAME]        Wine builds under ~/.local/share/winecask/runners
@@ -1973,6 +1989,7 @@ Needs the winetricks script on PATH (see: winecask doctor)."""
 RUN_HELP = """
 options of run and launch, for this run only:
   --net | --no-net    network on or off          --dir     start in the program's folder; its saves go to the prefix
+  --no-dir            don't, even if dir is set
   --env KEY=VALUE     add a variable (repeat)    --sync M  auto, ntsync, esync, fsync or off
   --dxvk 0|1          DXVK DLL overrides         --vkd3d 0|1   VKD3D-Proton DLL overrides
   --debug SPEC        WINEDEBUG                  --no-pre  skip the prefix's pre_launch command

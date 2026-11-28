@@ -14,7 +14,7 @@ winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler 
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings (no command at all opens it)
 winecask self-install [--remove]                 copy winecask to ~/.local/bin and add the window to the application menu
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
-winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, compat32, dir, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
+winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
 winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
 winecask runner list | add ARCHIVE [NAME]        Wine builds under ~/.local/share/winecask/runners
@@ -38,6 +38,7 @@ Needs the winetricks script on PATH (see: winecask doctor)."""
 RUN_HELP = """
 options of run and launch, for this run only:
   --net | --no-net    network on or off          --dir     start in the program's folder; its saves go to the prefix
+  --no-dir            don't, even if dir is set
   --env KEY=VALUE     add a variable (repeat)    --sync M  auto, ntsync, esync, fsync or off
   --dxvk 0|1          DXVK DLL overrides         --vkd3d 0|1   VKD3D-Proton DLL overrides
   --debug SPEC        WINEDEBUG                  --no-pre  skip the prefix's pre_launch command

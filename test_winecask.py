@@ -32,7 +32,7 @@ def fake_host(**over):
     h = {"uid": 1000, "gid": 1000, "user": "u", "home": TMP, "rt": "/run/user/1000", "machine": "x86_64", "env": {"LANG": "C.UTF-8"},
          "wayland": ("/run/user/1000/wayland-0", "wayland-0"), "x11": {"display": ":0", "socket": "/tmp/.X11-unix/X0", "xauth": "/run/user/1000/winecask-g.xauth"},
          "pipewire": "/run/user/1000/pipewire-0", "pulse": "/run/user/1000/pulse/native", "dri": True, "nvidia": ["/dev/nvidia0", "/dev/nvidiactl"], "ntsync": True,
-         "input": True, "udev": True, "hidraw": ["/dev/hidraw0"], "usb": True, "hide_dirs": ["/mnt", "/media"], "hide_files": ["/etc/shadow"], "hide_sys": True,
+         "input": True, "udev": True, "hidraw": ["/dev/hidraw0"], "usb": True, "video": ["/dev/video0", "/dev/video1"], "cups": "/run/cups/cups.sock", "hide_dirs": ["/mnt", "/media"], "hide_files": ["/etc/shadow"], "hide_sys": True,
          "machine_id_files": ["/etc/machine-id"], "disable_userns": True, "overlay": False, "wineserver": "/w/bin/wineserver"}
     h.update(over)
     return h
@@ -288,6 +288,20 @@ class Sandbox(unittest.TestCase):
         a = self.p(cfg={"hidraw": True, "usb": True})[0]; self.assertTrue(has(a, "--dev-bind", "/dev/hidraw0", "/dev/hidraw0")); self.assertTrue(has(a, "--dev-bind", "/dev/bus/usb", "/dev/bus/usb"))
         a = self.p("install", cfg={"hidraw": True})[0]; self.assertNotIn("/dev/hidraw0", a)        # never for installers
 
+    def test_webcam_is_opt_in_and_not_for_installers(self):
+        a = self.p()[0]; self.assertNotIn("/dev/video0", a)
+        a = self.p(cfg={"webcam": True})[0]
+        for d in ("/dev/video0", "/dev/video1"): self.assertTrue(has(a, "--dev-bind", d, d))
+        self.assertNotIn("/dev/video0", self.p("install", cfg={"webcam": True})[0])
+        self.assertNotIn("/dev/video0", self.p("tricks", cfg={"webcam": True})[0])
+
+    def test_print_is_opt_in_and_not_for_installers(self):
+        c = "/run/cups/cups.sock"
+        self.assertNotIn(c, self.p()[0])
+        self.assertTrue(has(self.p(cfg={"print": True})[0], "--ro-bind", c, c))
+        self.assertNotIn(c, self.p("install", cfg={"print": True})[0])
+        self.assertNotIn(c, self.p(cfg={"print": True}, host=fake_host(cups=None))[0])
+
     def test_gpu_and_sound_switches(self):
         a = self.p(cfg={"gpu": False, "sound": False})[0]
         for x in ("/dev/dri", "/dev/nvidia0", "/run/user/1000/pipewire-0", "/run/user/1000/pulse/native"): self.assertNotIn(x, a)
@@ -525,6 +539,24 @@ class Commands(unittest.TestCase):
         self.assertRegex(quiet(S.cmd_show, ["ds"])[1], r"\n  dir +1\n")
         quiet(S.cmd_program, ["ds", "add", "g", exe])
         self.assertIn(f"--chdir {d} --", quiet(S.cmd_launch, ["--dry-run", "ds", "g"])[1])
+
+    def test_no_dir_overrides_the_setting_for_one_run(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "nd"]); quiet(S.cmd_set, ["nd", "dir", "1"])
+        d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/g.exe"; open(exe, "w").close()
+        self.assertIn(f"--chdir {d} --", quiet(S.cmd_run, ["--dry-run", "nd", exe])[1])
+        self.assertIn(f"--chdir {TMP}", quiet(S.cmd_run, ["--dry-run", "--no-dir", "nd", exe])[1])
+        quiet(S.cmd_program, ["nd", "add", "g", exe])
+        self.assertIn(f"--chdir {TMP}", quiet(S.cmd_launch, ["--dry-run", "--no-dir", "nd", "g"])[1])
+        code, _, err = quiet(S.cmd_run, ["--dry-run", "--dir", "--no-dir", "nd", exe])
+        self.assertEqual(code, 1); self.assertIn("contradict", err)
+
+    def test_webcam_and_print_show_in_show_and_warn_when_set(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "wp"])
+        self.assertRegex(quiet(S.cmd_show, ["wp"])[1], r"\n  webcam +0\n  print +0\n")
+        self.assertIn("every video device", quiet(S.cmd_set, ["wp", "webcam", "1"])[2])
+        self.assertIn("CUPS socket", quiet(S.cmd_set, ["wp", "print", "1"])[2])
+        self.assertEqual(quiet(S.cmd_set, ["wp", "print", "0"])[2], "")
+        self.assertRegex(quiet(S.cmd_show, ["wp"])[1], r"\n  webcam +1\n  print +0\n")
 
     def test_dir_never_shares_the_home_itself(self):
         exe = f"{TMP}/loose.exe"; open(exe, "w").close(); old = S.HOME; S.HOME = TMP
@@ -1194,7 +1226,7 @@ class Gui(unittest.TestCase):
     def test_9_settings_are_grouped_into_tabs(self):
         w = self.win; pages = w.views.get_pages()
         self.assertEqual([pages.get_item(i).get_title() for i in range(pages.get_n_items())], ["Programs", "Components", "Settings", "Sandbox"])
-        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "dir", "hidraw", "usb", "compat32", "dxvk", "vkd3d"]))
+        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "dir", "hidraw", "usb", "webcam", "print", "compat32", "dxvk", "vkd3d"]))
         self.assertTrue(w.switcher.get_visible())
 
     def test_10_about_dialog(self):

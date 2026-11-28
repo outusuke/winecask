@@ -162,6 +162,11 @@ def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
                        pre=cfg["pre_launch"] if profile == "run" else None)
 
 
+def want_dir(o, saved):
+    if o.get("--dir") and o.get("--no-dir"): die("--dir and --no-dir contradict each other")
+    return bool(o.get("--dir") or (saved and not o.get("--no-dir")))
+
+
 def target_shares(arg, dir_share):
     cmd, f = wine_command(arg)
     d = os.path.dirname(f) if f and dir_share else None
@@ -188,7 +193,7 @@ def cmd_run(a):
     if len(a) < 2: die("usage: winecask run [options] NAME PROGRAM.exe|COMMAND [args]   (winecask run --help lists the options)")
     name = check_name(a[0])
     cfg = with_overrides(load_conf(name), o)
-    cmd, files, dirs = target_shares(a[1], o.get("--dir") or cfg["dir"])
+    cmd, files, dirs = target_shares(a[1], want_dir(o, cfg["dir"]))
     sys.exit(prefix_run(name, "run", cmd + a[2:], o, files, dirs, cfg=cfg))
 
 
@@ -199,7 +204,7 @@ def cmd_launch(a):
     cfg = load_conf(name)
     prog = cfg["programs"].get(a[1])
     if not prog: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
-    cmd, files, dirs = target_shares(prog["exe"], o.get("--dir") or prog["dir"] == "1" or cfg["dir"])
+    cmd, files, dirs = target_shares(prog["exe"], want_dir(o, prog["dir"] == "1" or cfg["dir"]))
     sys.exit(prefix_run(name, "run", cmd + (a[2:] or shlex.split(prog["args"])), o, files, dirs, cfg=with_overrides(program_cfg(cfg, prog), o)))
 
 
@@ -429,6 +434,8 @@ def cmd_set(a):
     if err: die(err)
     if a[1] in ("share", "share_ro") and not a[2].startswith("-") and not os.path.isdir(os.path.expanduser(a[2])): warn(f"{a[2]} does not exist (yet); bubblewrap fails while a shared folder is missing")
     if a[1] == "workdir" and cfg["workdir"] and not os.path.isdir(workdir_on_host(name, cfg["workdir"])): warn(f"{cfg['workdir']} does not exist (yet); bubblewrap fails while the start folder is missing")
+    if a[1] == "webcam" and cfg["webcam"]: warn("webcam=1 lets this prefix use every video device (webcams, capture cards)")
+    if a[1] == "print" and cfg["print"]: warn("print=1 gives this prefix your CUPS socket: it can print and see print jobs")
     if a[1] == "hidraw" and cfg["hidraw"]: warn("hidraw=1 also lets this prefix read every raw keyboard and mouse; use it only for games you trust")
     save_conf(name, cfg)
 

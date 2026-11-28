@@ -93,6 +93,8 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
         if host.get("udev"): a += ["--ro-bind", "/run/udev", "/run/udev"]
         if cfg["hidraw"]:
             for d in host.get("hidraw", []): a += ["--dev-bind", d, d]
+        if cfg["webcam"]:
+            for d in host.get("video", []): a += ["--dev-bind", d, d]
         if cfg["usb"] and host.get("usb"): a += ["--dev-bind", "/dev/bus/usb", "/dev/bus/usb"]
     # Sockets.
     if wl: a += ["--ro-bind", host["wayland"][0], f"{rt}/{host['wayland'][1]}"]
@@ -100,6 +102,7 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
         a += ["--ro-bind", host["x11"]["socket"], host["x11"]["socket"]]
         if host["x11"].get("xauth"): a += ["--ro-bind", host["x11"]["xauth"], f"{rt}/xauth"]
         else: notes.append("X11 with no cookie of yours for this display: the program may be refused")
+    if p["input"] and cfg["print"] and host.get("cups"): a += ["--ro-bind", host["cups"], host["cups"]]
     if cfg["sound"]:
         if host.get("pipewire"): a += ["--ro-bind", host["pipewire"], f"{rt}/pipewire-0"]
         if host.get("pulse"): a += ["--ro-bind", host["pulse"], f"{rt}/pulse/native"]

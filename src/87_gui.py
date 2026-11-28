@@ -6,6 +6,7 @@ GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline;
                 ("dir", "Start programs in their own folder", "Saves there go to this prefix and the originals are never changed; a program can read its whole folder (Open With uses it too)"),
                 ("gpu", "GPU", "Direct rendering (OpenGL, Vulkan)"), ("sound", "Sound", "PipeWire / PulseAudio"),
                 ("hidraw", "Raw HID devices", "Some controllers need it (/dev/hidraw*)"), ("usb", "USB devices", "Wider than hidraw: only if a device needs it"),
+                ("webcam", "Webcams", "Every video device (/dev/video*) while playing"), ("print", "Printing", "Gives the program your CUPS socket"),
                 ("compat32", "32-bit programs", "Allow i386 code on 64-bit Wine"))
 GUI_URL = "https://github.com/outusuke/winecask"
 GUI_EXTS = ("exe", "msi", "bat", "cmd", "lnk")
@@ -188,7 +189,7 @@ def gui_load():
             self.folder_rows = []
             self.folder_add = Adw.ActionRow(title="Share a folder", subtitle="You choose read only or read and write"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: self.pick_folder()); self.folder_add.add_suffix(b); self.folder_group.add(self.folder_add)
-            self.switch_rows(self.group(box, "Devices and compatibility", "Each one widens what the sandbox lets through"), ("hidraw", "usb", "compat32"))
+            self.switch_rows(self.group(box, "Devices and compatibility", "Each one widens what the sandbox lets through"), ("hidraw", "usb", "webcam", "print", "compat32"))
             return self.views
 
         # ---- list and selection

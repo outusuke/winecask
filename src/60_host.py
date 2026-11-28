@@ -78,6 +78,8 @@ def host_info(environ=None, xauth_dest=None):
     h["udev"] = os.path.isdir("/run/udev")
     h["hidraw"] = sorted(glob.glob("/dev/hidraw*"))
     h["usb"] = os.path.isdir("/dev/bus/usb")
+    h["video"] = sorted(glob.glob("/dev/video*"))
+    h["cups"] = "/run/cups/cups.sock" if os.path.exists("/run/cups/cups.sock") else None
     h["hide_dirs"] = [d for d in HIDE_DIRS if os.path.isdir(d) and not os.path.islink(d) and not HOME.startswith(d + "/") and d != HOME]
     h["hide_files"] = sorted({f for p in HIDE_FILES for f in glob.glob(p) if os.path.isfile(f)})
     h["resolve"] = "/run/systemd/resolve" if os.path.isdir("/run/systemd/resolve") else None
