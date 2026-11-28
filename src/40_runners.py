@@ -97,20 +97,39 @@ def https_open(url, opener=None):
     return (opener or urllib.request.build_opener(HttpsOnly)).open(req, timeout=30)
 
 
-def runner_releases(source, opener=None):
-    """Archives of the latest releases of a source (a name of RUNNER_SOURCES or owner/repo): [{tag, name, size, url, sha256 or None}]."""
+def release_cache(repo, page):
+    return f"{DATA}/cache/releases-{repo.replace('/', '_')}-{page}.json"
+
+
+def runner_releases(source, opener=None, page=1, refresh=False, now=None):
+    """Archives of one page of releases of a source (a name of RUNNER_SOURCES or owner/repo): [{tag, name, size, url, sha256 or None}]. A list is reused for an hour; if GitHub can't be reached the last one is shown."""
     repo = RUNNER_SOURCES.get(source, source)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo): die(f"'{source}' is not a source; one of {', '.join(RUNNER_SOURCES)}, or owner/repo")
+    cache, now = release_cache(repo, page), time.time() if now is None else now
+    def saved():
+        with open(cache) as f: return json.load(f), now - os.path.getmtime(cache)
+    if not refresh:
+        try:
+            out, age = saved()
+            if 0 <= age < RUNNER_CACHE_SECONDS: return out
+        except (OSError, ValueError): pass
     try:
-        with https_open(f"https://api.github.com/repos/{repo}/releases?per_page={RUNNER_RELEASES}", opener) as r: data = json.load(r)
+        with https_open(f"https://api.github.com/repos/{repo}/releases?per_page={RUNNER_RELEASES}&page={page}", opener) as r: data = json.load(r)
     except (OSError, ValueError) as e:
-        die(f"can't list {repo}: {e}" + ("; GitHub may be limiting requests, try again later" if getattr(e, "code", 0) == 403 else ""))
+        try:
+            out, age = saved()
+            warn(f"can't reach GitHub for {repo} ({e}); showing the list saved {int(age // 60)} min ago")
+            return out
+        except (OSError, ValueError):
+            die(f"can't list {repo}: {e}" + ("; GitHub may be limiting requests, try again later" if getattr(e, "code", 0) == 403 else ""))
     out = []
     for rel in data:
         for a in rel.get("assets", []):
             d = a.get("digest") or ""
             if re.search(RUNNER_ARCHIVE_RE, a.get("name", ""), re.I):
                 out.append({"tag": rel.get("tag_name", ""), "name": a["name"], "size": a.get("size", 0), "url": a["browser_download_url"], "sha256": d[7:] if d.startswith("sha256:") else None})
+    try: write_atomic(cache, json.dumps(out))
+    except OSError: pass
     return out
 
 

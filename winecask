@@ -109,7 +109,8 @@ LIVE_POLL = 5                    # seconds between looks at the saved changes of
 
 # Wine builds you can download: short name -> GitHub owner/repo (any other owner/repo works too).
 RUNNER_SOURCES = {"kron4ek": "Kron4ek/Wine-Builds", "ge-proton": "GloriousEggroll/proton-ge-custom"}
-RUNNER_RELEASES = 6
+RUNNER_RELEASES = 12                 # releases per page of the download list
+RUNNER_CACHE_SECONDS = 3600          # how long a downloaded list is reused
 RUNNER_MAX_BYTES = 3 << 30
 RUNNER_ARCHIVE_RE = r"\.(tar\.(xz|gz|bz2)|tgz|txz|tbz2?)$"
 
@@ -464,20 +465,39 @@ def https_open(url, opener=None):
     return (opener or urllib.request.build_opener(HttpsOnly)).open(req, timeout=30)
 
 
-def runner_releases(source, opener=None):
-    """Archives of the latest releases of a source (a name of RUNNER_SOURCES or owner/repo): [{tag, name, size, url, sha256 or None}]."""
+def release_cache(repo, page):
+    return f"{DATA}/cache/releases-{repo.replace('/', '_')}-{page}.json"
+
+
+def runner_releases(source, opener=None, page=1, refresh=False, now=None):
+    """Archives of one page of releases of a source (a name of RUNNER_SOURCES or owner/repo): [{tag, name, size, url, sha256 or None}]. A list is reused for an hour; if GitHub can't be reached the last one is shown."""
     repo = RUNNER_SOURCES.get(source, source)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo): die(f"'{source}' is not a source; one of {', '.join(RUNNER_SOURCES)}, or owner/repo")
+    cache, now = release_cache(repo, page), time.time() if now is None else now
+    def saved():
+        with open(cache) as f: return json.load(f), now - os.path.getmtime(cache)
+    if not refresh:
+        try:
+            out, age = saved()
+            if 0 <= age < RUNNER_CACHE_SECONDS: return out
+        except (OSError, ValueError): pass
     try:
-        with https_open(f"https://api.github.com/repos/{repo}/releases?per_page={RUNNER_RELEASES}", opener) as r: data = json.load(r)
+        with https_open(f"https://api.github.com/repos/{repo}/releases?per_page={RUNNER_RELEASES}&page={page}", opener) as r: data = json.load(r)
     except (OSError, ValueError) as e:
-        die(f"can't list {repo}: {e}" + ("; GitHub may be limiting requests, try again later" if getattr(e, "code", 0) == 403 else ""))
+        try:
+            out, age = saved()
+            warn(f"can't reach GitHub for {repo} ({e}); showing the list saved {int(age // 60)} min ago")
+            return out
+        except (OSError, ValueError):
+            die(f"can't list {repo}: {e}" + ("; GitHub may be limiting requests, try again later" if getattr(e, "code", 0) == 403 else ""))
     out = []
     for rel in data:
         for a in rel.get("assets", []):
             d = a.get("digest") or ""
             if re.search(RUNNER_ARCHIVE_RE, a.get("name", ""), re.I):
                 out.append({"tag": rel.get("tag_name", ""), "name": a["name"], "size": a.get("size", 0), "url": a["browser_download_url"], "sha256": d[7:] if d.startswith("sha256:") else None})
+    try: write_atomic(cache, json.dumps(out))
+    except OSError: pass
     return out
 
 
@@ -1520,16 +1540,16 @@ def cmd_runner(a):
         link = "://" in a[1] or (":" in a[1] and not os.path.exists(a[1]))
         print((runner_fetch if link else runner_add)(a[1], a[2] if len(a) == 3 else None))
     elif a[0] == "available":
-        o, rest = parse_args(a[1:], ("--json", "--all"))
-        if len(rest) > 1: die("usage: winecask runner available [--all] [--json] [SOURCE]")
+        o, rest = parse_args(a[1:], ("--json", "--all", "--refresh"), ("--page",))
+        if len(rest) > 1 or not o.get("--page", "1").isdigit() or o.get("--page") == "0": die("usage: winecask runner available [--all] [--refresh] [--page N] [--json] [SOURCE]")
         items = []
         for s in rest or RUNNER_SOURCES:
-            try: items += [{**r, "source": s} for r in runner_releases(s) if o.get("--all") or build_fits(r["name"], platform.machine())]
+            try: items += [{**r, "source": s} for r in runner_releases(s, page=int(o.get("--page", "1")), refresh=bool(o.get("--refresh"))) if o.get("--all") or build_fits(r["name"], platform.machine())]
             except SystemExit:
                 if rest: raise
         if o.get("--json"): print(json.dumps(items))
         for r in [] if o.get("--json") else items: print(f"{r['source']}:{r['name']:<54} {r['size'] >> 20:>5} MiB  {r['tag']}")
-    else: die("usage: winecask runner list | available [--all] [SOURCE] | add ARCHIVE|URL|SOURCE:FILE [NAME]")
+    else: die("usage: winecask runner list | available [--all] [--refresh] [--page N] [SOURCE] | add ARCHIVE|URL|SOURCE:FILE [NAME]")
 
 
 GUI_TOOLS = (("winecfg", "Wine settings"), ("explorer", "File explorer"), ("regedit", "Registry editor"), ("taskmgr", "Task manager"), ("notepad", "Notepad"))
@@ -1818,15 +1838,16 @@ def gui_load():
             tv = Adw.ToolbarView(); tv.add_top_bar(Adw.HeaderBar())
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
             box.append(Gtk.Label(label="Downloaded on this computer, outside the sandbox. The checksum is checked when the source publishes one.", wrap=True, xalign=0, css_classes=["dim-label"]))
-            self.rl_search = Gtk.SearchEntry(placeholder_text="Filter, e.g. staging or proton"); box.append(self.rl_search)
+            self.rl_search = Gtk.SearchEntry(placeholder_text="Filter, e.g. 11.16, staging or proton"); box.append(self.rl_search)
             self.rl_status = Gtk.Label(label="Loading the list…", css_classes=["dim-label"], wrap=True); box.append(self.rl_status)
             self.rl_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], visible=False)
             self.rl_list.set_filter_func(self.runner_match)
             self.rl_search.connect("search-changed", lambda _e: self.rl_list.invalidate_filter())
             sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER); sc.set_child(self.rl_list); box.append(sc)
+            self.rl_more = Gtk.Button(label="Show older versions", halign=Gtk.Align.CENTER, visible=False); self.rl_more.connect("clicked", lambda _b: self.load_runner_page(self.rl_page + 1)); box.append(self.rl_more)
             other = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
             e = Adw.EntryRow(title="Or paste a link (https://…tar.xz)", show_apply_button=True); e.connect("apply", lambda r: self.runner_get(r.get_text().strip(), d)); other.append(e); box.append(other)
-            tv.set_content(box); d.set_child(tv); self.rl_dialog = d; self.rl_rows = []
+            tv.set_content(box); d.set_child(tv); self.rl_dialog = d; self.rl_rows = []; self.rl_items = []; self.rl_page = 1
             return d
 
         def runner_match(self, row):
@@ -1843,15 +1864,27 @@ def gui_load():
             self.rl_list.set_visible(bool(items)); self.rl_status.set_visible(not items)
             self.rl_status.set_label(problem or ("Nothing found for this computer" if not items else ""))
 
-        def download_runner(self):
-            d = self.build_runner_dialog(); d.present(self)
-            try: p = Gio.Subprocess.new(gui_argv("runner", "available", "--json"), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
-            except GLib.Error as e: self.show_runner_list([], str(e)); return
+        def runner_page_done(self, page, items, problem):
+            if page == 1: self.rl_items = []
+            self.rl_items += items
+            if items: self.rl_page = page
+            if page > 1 and (problem or not items): self.toast(problem or "No older versions")
+            self.rl_more.set_visible(bool(items) or (page > 1 and bool(problem))); self.rl_more.set_sensitive(True)
+            self.show_runner_list(self.rl_items, None if self.rl_items else problem)
+
+        def load_runner_page(self, page):
+            d = self.rl_dialog; self.rl_more.set_sensitive(False)
+            try: p = Gio.Subprocess.new(gui_argv("runner", "available", "--json", "--page", str(page)), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+            except GLib.Error as e: self.runner_page_done(page, [], str(e)); return
             def done(pr, res):
                 try: _ok, out, err = pr.communicate_utf8_finish(res); items = json.loads(out) if out.strip() else []
-                except (GLib.Error, ValueError) as e: out, err, items = "", str(e), []
-                if self.rl_dialog is d: self.show_runner_list(items, (err.strip().splitlines() or ["Could not load the list"])[-1] if err.strip() and not items else None)
+                except (GLib.Error, ValueError) as e: err, items = str(e), []
+                last = (err.strip().splitlines() or [""])[-1]
+                if self.rl_dialog is d: self.runner_page_done(page, items, last or ("Could not load the list" if not items and page == 1 else None))
             p.communicate_utf8_async(None, None, done)
+
+        def download_runner(self):
+            self.build_runner_dialog().present(self); self.load_runner_page(1)
 
         def runner_get(self, spec, dialog=None):
             if not spec: return
@@ -2181,7 +2214,7 @@ winecask shell [--profile P] NAME                a shell inside the sandbox, to 
 winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
 winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
-winecask runner list | available [--all] [SOURCE]   Wine builds under ~/.local/share/winecask/runners; available lists downloads for this computer (kron4ek, ge-proton, owner/repo)
+winecask runner list | available [--all] [--refresh] [--page N] [SOURCE]   Wine builds under ~/.local/share/winecask/runners; available lists downloads for this computer (kron4ek, ge-proton, owner/repo), kept for an hour
 winecask runner add ARCHIVE|URL|SOURCE:FILE [NAME]   unpack a Wine build; a link or SOURCE:FILE is downloaded first
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""

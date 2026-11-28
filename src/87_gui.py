@@ -287,15 +287,16 @@ def gui_load():
             tv = Adw.ToolbarView(); tv.add_top_bar(Adw.HeaderBar())
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
             box.append(Gtk.Label(label="Downloaded on this computer, outside the sandbox. The checksum is checked when the source publishes one.", wrap=True, xalign=0, css_classes=["dim-label"]))
-            self.rl_search = Gtk.SearchEntry(placeholder_text="Filter, e.g. staging or proton"); box.append(self.rl_search)
+            self.rl_search = Gtk.SearchEntry(placeholder_text="Filter, e.g. 11.16, staging or proton"); box.append(self.rl_search)
             self.rl_status = Gtk.Label(label="Loading the list…", css_classes=["dim-label"], wrap=True); box.append(self.rl_status)
             self.rl_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], visible=False)
             self.rl_list.set_filter_func(self.runner_match)
             self.rl_search.connect("search-changed", lambda _e: self.rl_list.invalidate_filter())
             sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER); sc.set_child(self.rl_list); box.append(sc)
+            self.rl_more = Gtk.Button(label="Show older versions", halign=Gtk.Align.CENTER, visible=False); self.rl_more.connect("clicked", lambda _b: self.load_runner_page(self.rl_page + 1)); box.append(self.rl_more)
             other = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
             e = Adw.EntryRow(title="Or paste a link (https://…tar.xz)", show_apply_button=True); e.connect("apply", lambda r: self.runner_get(r.get_text().strip(), d)); other.append(e); box.append(other)
-            tv.set_content(box); d.set_child(tv); self.rl_dialog = d; self.rl_rows = []
+            tv.set_content(box); d.set_child(tv); self.rl_dialog = d; self.rl_rows = []; self.rl_items = []; self.rl_page = 1
             return d
 
         def runner_match(self, row):
@@ -312,15 +313,27 @@ def gui_load():
             self.rl_list.set_visible(bool(items)); self.rl_status.set_visible(not items)
             self.rl_status.set_label(problem or ("Nothing found for this computer" if not items else ""))
 
-        def download_runner(self):
-            d = self.build_runner_dialog(); d.present(self)
-            try: p = Gio.Subprocess.new(gui_argv("runner", "available", "--json"), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
-            except GLib.Error as e: self.show_runner_list([], str(e)); return
+        def runner_page_done(self, page, items, problem):
+            if page == 1: self.rl_items = []
+            self.rl_items += items
+            if items: self.rl_page = page
+            if page > 1 and (problem or not items): self.toast(problem or "No older versions")
+            self.rl_more.set_visible(bool(items) or (page > 1 and bool(problem))); self.rl_more.set_sensitive(True)
+            self.show_runner_list(self.rl_items, None if self.rl_items else problem)
+
+        def load_runner_page(self, page):
+            d = self.rl_dialog; self.rl_more.set_sensitive(False)
+            try: p = Gio.Subprocess.new(gui_argv("runner", "available", "--json", "--page", str(page)), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+            except GLib.Error as e: self.runner_page_done(page, [], str(e)); return
             def done(pr, res):
                 try: _ok, out, err = pr.communicate_utf8_finish(res); items = json.loads(out) if out.strip() else []
-                except (GLib.Error, ValueError) as e: out, err, items = "", str(e), []
-                if self.rl_dialog is d: self.show_runner_list(items, (err.strip().splitlines() or ["Could not load the list"])[-1] if err.strip() and not items else None)
+                except (GLib.Error, ValueError) as e: err, items = str(e), []
+                last = (err.strip().splitlines() or [""])[-1]
+                if self.rl_dialog is d: self.runner_page_done(page, items, last or ("Could not load the list" if not items and page == 1 else None))
             p.communicate_utf8_async(None, None, done)
+
+        def download_runner(self):
+            self.build_runner_dialog().present(self); self.load_runner_page(1)
 
         def runner_get(self, spec, dialog=None):
             if not spec: return

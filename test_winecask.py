@@ -458,11 +458,11 @@ class FakeOpener:
 class RunnerDownload(unittest.TestCase):
     make_tar = Runners.make_tar
 
-    API = "https://api.github.com/repos/Kron4ek/Wine-Builds/releases?per_page=6"
+    API = f"https://api.github.com/repos/Kron4ek/Wine-Builds/releases?per_page={S.RUNNER_RELEASES}&page=1"
     URL = "https://github.com/Kron4ek/Wine-Builds/releases/download/11.0/wine-11.0-amd64.tar.xz"
 
     def setUp(self):
-        shutil.rmtree(S.RUNNERS, ignore_errors=True)
+        shutil.rmtree(S.RUNNERS, ignore_errors=True); shutil.rmtree(f"{S.DATA}/cache", ignore_errors=True)
         tar = self.make_tar([("wine-11.0-amd64/bin/wine", b"#!/bin/sh\n", "file")], "src.tar.xz")
         with open(tar, "rb") as f: self.data = f.read()
         self.sha = hashlib.sha256(self.data).hexdigest()
@@ -507,6 +507,20 @@ class RunnerDownload(unittest.TestCase):
         h = S.HttpsOnly(); req = urllib.request.Request("https://x/a")
         with self.assertRaises(urllib.error.URLError): h.redirect_request(req, None, 302, "Found", {}, "http://evil/a")
 
+    def test_list_is_cached_for_an_hour_and_paged(self):
+        o = self.opener(); a = S.runner_releases("kron4ek", o); self.assertEqual(S.runner_releases("kron4ek", o), a); self.assertEqual(len(o.seen), 1)
+        S.runner_releases("kron4ek", o, refresh=True); self.assertEqual(len(o.seen), 2)
+        S.runner_releases("kron4ek", o, now=time.time() + S.RUNNER_CACHE_SECONDS + 5); self.assertEqual(len(o.seen), 3)
+        o.routes[self.API[:-1] + "2"] = b"[]"; self.assertEqual(S.runner_releases("kron4ek", o, page=2), []); self.assertTrue(o.seen[-1].endswith("&page=2"))
+
+    def test_old_list_is_shown_when_github_is_unreachable(self):
+        good = S.runner_releases("kron4ek", self.opener())
+        class Down:
+            def open(self, req, timeout=None): raise urllib.error.URLError("offline")
+        code, _, err = quiet(lambda: self.assertEqual(S.runner_releases("kron4ek", Down(), now=time.time() + 7200), good))
+        self.assertIn("offline", err); self.assertIn("min ago", err)
+        shutil.rmtree(f"{S.DATA}/cache"); self.assertEqual(quiet(S.runner_releases, "kron4ek", Down())[0], 1)
+
     def test_builds_for_other_computers_are_hidden(self):
         for n, want in (("wine-11-amd64.tar.xz", True), ("wine-11-x86.tar.xz", False), ("wine-proton-11-x86.tar.xz", False), ("wine-11-arm64.tar.xz", False), ("GE-Proton10-1.tar.gz", True), ("wine-11-amd64-wow64.tar.xz", True)):
             self.assertEqual(S.build_fits(n, "x86_64"), want, n)
@@ -518,12 +532,13 @@ class RunnerDownload(unittest.TestCase):
 
     def test_command_lists_and_dispatches(self):
         old = S.runner_releases, S.runner_fetch; self.addCleanup(lambda: (setattr(S, "runner_releases", old[0]), setattr(S, "runner_fetch", old[1])))
-        S.runner_releases = lambda s, opener=None: [{"tag": "11.0", "name": "w.tar.xz", "size": 5 << 20, "url": "u", "sha256": None}]
-        S.runner_releases = lambda s, opener=None: [{"tag": "11.0", "name": "w.tar.xz", "size": 5 << 20, "url": "u", "sha256": None}, {"tag": "11.0", "name": "w-x86.tar.xz", "size": 1 << 20, "url": "u", "sha256": None}]
+        S.runner_releases = lambda s, opener=None, **k: [{"tag": "11.0", "name": "w.tar.xz", "size": 5 << 20, "url": "u", "sha256": None}]
+        S.runner_releases = lambda s, opener=None, **k: [{"tag": "11.0", "name": "w.tar.xz", "size": 5 << 20, "url": "u", "sha256": None}, {"tag": "11.0", "name": "w-x86.tar.xz", "size": 1 << 20, "url": "u", "sha256": None}]
         self.addCleanup(setattr, S.platform, "machine", S.platform.machine); S.platform.machine = lambda: "x86_64"
         out = quiet(S.cmd_runner, ["available", "kron4ek"])[1]; self.assertIn("kron4ek:w.tar.xz", out); self.assertIn("5 MiB", out); self.assertNotIn("x86", out)
         self.assertIn("kron4ek:w-x86.tar.xz", quiet(S.cmd_runner, ["available", "--all", "kron4ek"])[1])
         js = json.loads(quiet(S.cmd_runner, ["available", "--json"])[1]); self.assertEqual({r["source"] for r in js}, set(S.RUNNER_SOURCES)); self.assertEqual({r["name"] for r in js}, {"w.tar.xz"})
+        self.assertEqual(quiet(S.cmd_runner, ["available", "--page", "0"])[0], 1); self.assertEqual(quiet(S.cmd_runner, ["available", "--page", "x"])[0], 1)
         got = []; S.runner_fetch = lambda spec, name=None: got.append((spec, name)) or "/r/x"
         quiet(S.cmd_runner, ["add", "kron4ek:w.tar.xz", "n"]); quiet(S.cmd_runner, ["add", "https://h/w.tar.xz"])
         self.assertEqual(got, [("kron4ek:w.tar.xz", "n"), ("https://h/w.tar.xz", None)])
@@ -1386,6 +1401,10 @@ class Gui(unittest.TestCase):
             self.assertEqual([b.get_label() for _r, b, _s in w.rl_rows], ["Download", "Download", "Installed"]); self.assertFalse(w.rl_rows[2][1].get_sensitive())
             w.rl_search.set_text("staging"); self.assertEqual([r.get_title() for r, _b, _s in w.rl_rows if w.runner_match(r)], ["wine-11.22-staging-amd64.tar.xz"])
             w.rl_search.set_text(""); self.assertEqual(sum(w.runner_match(r) for r, _b, _s in w.rl_rows), 3)
+            self.assertFalse(w.rl_more.get_visible()); w.runner_page_done(1, items, None); self.assertTrue(w.rl_more.get_visible()); self.assertEqual(len(w.rl_rows), 3)
+            w.runner_page_done(2, [{"source": "kron4ek", "name": "wine-11.10-amd64.tar.xz", "tag": "11.10", "size": 9 << 20}], None); self.assertEqual((len(w.rl_rows), w.rl_page), (4, 2))
+            w.runner_page_done(3, [], None); self.assertFalse(w.rl_more.get_visible()); self.assertEqual((len(w.rl_rows), w.rl_page), (4, 2))
+            w.runner_page_done(3, [], "offline"); self.assertTrue(w.rl_more.get_visible()); self.assertEqual(w.rl_page, 2)
             w.rl_rows[1][1].emit("clicked"); w.runner_get("https://h/w.tar.xz"); w.runner_get("")
             w.show_runner_list([], "Could not load the list"); self.assertTrue(w.rl_status.get_visible()); self.assertEqual(w.rl_status.get_label(), "Could not load the list"); self.assertEqual(w.rl_rows, [])
         finally: w.job = real

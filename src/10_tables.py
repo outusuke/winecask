@@ -98,7 +98,8 @@ LIVE_POLL = 5                    # seconds between looks at the saved changes of
 
 # Wine builds you can download: short name -> GitHub owner/repo (any other owner/repo works too).
 RUNNER_SOURCES = {"kron4ek": "Kron4ek/Wine-Builds", "ge-proton": "GloriousEggroll/proton-ge-custom"}
-RUNNER_RELEASES = 6
+RUNNER_RELEASES = 12                 # releases per page of the download list
+RUNNER_CACHE_SECONDS = 3600          # how long a downloaded list is reused
 RUNNER_MAX_BYTES = 3 << 30
 RUNNER_ARCHIVE_RE = r"\.(tar\.(xz|gz|bz2)|tgz|txz|tbz2?)$"
 
