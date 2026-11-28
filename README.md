@@ -34,7 +34,7 @@ winecask dir NAME recover   # copy the saved files into the real folder
 winecask dir NAME clear     # discard them
 ```
 
-`show` lists them too, the GUI has Open, Recover and Forget in Settings, and `reset` and `remove` delete them.
+`show` lists them too, the GUI has a Review button in Settings (list, copy into the folder, discard), and `reset` and `remove` delete them.
 
 ## Settings
 

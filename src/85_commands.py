@@ -64,9 +64,22 @@ def overlay_summary(name):
     return sum(x["files"] for x in f), sum(x["gone"] for x in f)
 
 
+def files_text(n):
+    return f"{n} file" + ("" if n == 1 else "s")
+
+
+def tell_saved(name, text):
+    """A desktop notification when nobody is looking at a terminal (started from a menu or file manager); otherwise a plain line."""
+    if os.isatty(2) or os.environ.get("WINECASK_GUI") or not shutil.which("notify-send"): warn(text); return
+    try:
+        if subprocess.run(["notify-send", "-a", "winecask", f"winecask: {name}", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0: return
+    except (OSError, subprocess.TimeoutExpired): pass
+    warn(text)
+
+
 def overlay_notes(name, dirs):
-    """After a run: one line per program folder that holds saved changes, saying where they are and how to get them."""
-    return [f"{x['folder']}: {x['files']} saved file(s) and {x['gone']} deletion(s) are in the prefix, not in the folder (winecask dir {name} recover | list | clear)"
+    return [f"{tilde(x['folder'])}: the program saved {files_text(x['files'])}" + (f" and deleted {files_text(x['gone'])}" if x["gone"] else "")
+            + f", kept in the prefix; the folder is unchanged. To copy or discard them: winecask gui (Settings, Review), or winecask dir {name} recover | clear"
             for x in overlay_folders(name) if x["folder"] in dirs and (x["files"] or x["gone"])]
 
 
@@ -81,7 +94,7 @@ def wait_notifying(p, name, dirs, poll=LIVE_POLL):
             for x in overlay_folders(name):
                 f = x["folder"]
                 if f in dirs and f not in told and (x["files"], x["gone"]) != seen.get(f, (0, 0)):
-                    told.add(f); warn(f"{f}: the program saved files; they go to the prefix, not the folder (winecask dir {name} list | recover)")
+                    told.add(f); tell_saved(name, f"{tilde(f)}: the program saved files; they go to the prefix, not the folder (winecask dir {name} list | recover)")
 
 
 def overlay_line(o):
@@ -125,7 +138,7 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
         f.close()
         if xauth and os.path.exists(xauth): os.unlink(xauth)
         if host.get("overlay") and dirs:
-            for n in overlay_notes(name, dirs): warn(n)
+            for n in overlay_notes(name, dirs): tell_saved(name, n)
 
 
 WIN_EXTS = (".exe", ".msi", ".lnk", ".bat", ".cmd", ".com")
