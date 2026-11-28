@@ -2361,13 +2361,13 @@ def gui_load():
             d.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE); d.set_response_appearance("recover", Adw.ResponseAppearance.SUGGESTED)
             d.set_default_response("close"); d.set_close_response("close")
             folder = found[0]["folder"] if len(found) == 1 else None
-            d.set_response_enabled("show", folder is not None)
             def report(lines):
                 undo = ("Undo", lambda: self.job("dir", "--yes", n, "undo", then=self.refresh)) if "recovered" in "".join(lines) else ()
                 self.toast(dir_result_text(lines, folder), *undo, extra=("Open folder", lambda: self.open_path(folder)) if folder and undo else None)
             def done(dl, res):
                 r = dl.choose_finish(res)
-                if r == "show": self.open_path(f"{found[0]['dir']}/upper")
+                if r == "show":
+                    for f in found: self.open_path(f"{f['dir']}/upper")
                 if r in ("clear", "recover"): self.job("dir", "--yes", n, r, then=self.refresh, report=report)
             d.choose(self, None, done)
 
