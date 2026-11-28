@@ -71,6 +71,7 @@ def doctor_checks():
     w, _ = resolve_runner("")
     rn = list_runners()
     if w: rows.append(("OK", f"wine on PATH: {w}"))
+    if w and not wine_audio_driver(w): rows.append(("WARN", "wine has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv"))
     if rn: rows.append(("OK", f"runners: {', '.join(rn)}"))
     if not w and not rn: rows.append(("WARN", "no Wine: install your distribution's wine, or: winecask runner add wine-X.tar.xz"))
     h = host_info()

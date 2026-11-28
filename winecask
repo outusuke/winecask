@@ -384,6 +384,15 @@ def resolve_runner(setting):
     return w, (root if root.startswith(HOME + "/") else None)
 
 
+def wine_audio_driver(wine):
+    """Whether Wine's PulseAudio or ALSA driver is installed beside this wine; without one every program reports no sound card."""
+    for w in dedupe([wine, os.path.realpath(wine)]):
+        root = os.path.dirname(os.path.dirname(w))
+        for d in (f"{root}/lib*/wine/*", f"{root}/lib*/*/wine/*", f"{root}/lib*/wine"):
+            if glob.glob(f"{d}/winepulse.*") or glob.glob(f"{d}/winealsa.*"): return True
+    return False
+
+
 def wineserver_for(wine):
     s = os.path.join(os.path.dirname(wine), "wineserver")
     return s if os.access(s, os.X_OK) else shutil.which("wineserver")
@@ -869,6 +878,7 @@ def doctor_checks():
     w, _ = resolve_runner("")
     rn = list_runners()
     if w: rows.append(("OK", f"wine on PATH: {w}"))
+    if w and not wine_audio_driver(w): rows.append(("WARN", "wine has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv"))
     if rn: rows.append(("OK", f"runners: {', '.join(rn)}"))
     if not w and not rn: rows.append(("WARN", "no Wine: install your distribution's wine, or: winecask runner add wine-X.tar.xz"))
     h = host_info()
@@ -1050,6 +1060,7 @@ def apply_winver(name, cfg, wine, share):
 def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
     cfg = cfg or load_conf(name)
     wine, share = need_wine(cfg)
+    if profile == "run" and cfg["sound"] and not wine_audio_driver(wine): warn(f"{wine} has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv")
     if cfg["winver"] and not o.get("--dry-run"): apply_winver(name, cfg, wine, share)
     return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, cwd=dirs[0] if dirs else None,
                        pre=cfg["pre_launch"] if profile == "run" else None)
@@ -1423,6 +1434,7 @@ GUI_HINTS = ((r"Bad EXE format", "This looks like a 32-bit program: turn on '32-
              (r"err:font|[Cc]ould not find font", "Font trouble: Components tab, 'Fonts from this computer'"),
              (r"Read-only file system", "The program tried to write somewhere read-only: share that folder read and write (Sandbox tab, Folders)"),
              (r"vkCreateInstance|VK_ERROR_INCOMPATIBLE_DRIVER|[Ff]ailed to (load|create) [Vv]ulkan|err:vulkan", "Vulkan is not working here: turn DXVK and VKD3D-Proton off (Settings tab); 'winecask doctor' checks the driver"),
+             (r"No driver from .*could be initialized|Failed to load driver L?.pulse", "Wine has no audio driver: install the audio part of your Wine (the package that provides winepulse.drv)"),
              (r"could not load kernel32|failed to open .*\\.wine", "The Wine prefix looks broken: Reset it (Settings tab, Danger)"))
 
 

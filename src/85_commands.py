@@ -156,6 +156,7 @@ def apply_winver(name, cfg, wine, share):
 def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
     cfg = cfg or load_conf(name)
     wine, share = need_wine(cfg)
+    if profile == "run" and cfg["sound"] and not wine_audio_driver(wine): warn(f"{wine} has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv")
     if cfg["winver"] and not o.get("--dry-run"): apply_winver(name, cfg, wine, share)
     return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, cwd=dirs[0] if dirs else None,
                        pre=cfg["pre_launch"] if profile == "run" else None)

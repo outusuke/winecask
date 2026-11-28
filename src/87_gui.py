@@ -31,6 +31,7 @@ GUI_HINTS = ((r"Bad EXE format", "This looks like a 32-bit program: turn on '32-
              (r"err:font|[Cc]ould not find font", "Font trouble: Components tab, 'Fonts from this computer'"),
              (r"Read-only file system", "The program tried to write somewhere read-only: share that folder read and write (Sandbox tab, Folders)"),
              (r"vkCreateInstance|VK_ERROR_INCOMPATIBLE_DRIVER|[Ff]ailed to (load|create) [Vv]ulkan|err:vulkan", "Vulkan is not working here: turn DXVK and VKD3D-Proton off (Settings tab); 'winecask doctor' checks the driver"),
+             (r"No driver from .*could be initialized|Failed to load driver L?.pulse", "Wine has no audio driver: install the audio part of your Wine (the package that provides winepulse.drv)"),
              (r"could not load kernel32|failed to open .*\\.wine", "The Wine prefix looks broken: Reset it (Settings tab, Danger)"))
 
 

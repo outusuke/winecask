@@ -27,6 +27,15 @@ def resolve_runner(setting):
     return w, (root if root.startswith(HOME + "/") else None)
 
 
+def wine_audio_driver(wine):
+    """Whether Wine's PulseAudio or ALSA driver is installed beside this wine; without one every program reports no sound card."""
+    for w in dedupe([wine, os.path.realpath(wine)]):
+        root = os.path.dirname(os.path.dirname(w))
+        for d in (f"{root}/lib*/wine/*", f"{root}/lib*/*/wine/*", f"{root}/lib*/wine"):
+            if glob.glob(f"{d}/winepulse.*") or glob.glob(f"{d}/winealsa.*"): return True
+    return False
+
+
 def wineserver_for(wine):
     s = os.path.join(os.path.dirname(wine), "wineserver")
     return s if os.access(s, os.X_OK) else shutil.which("wineserver")

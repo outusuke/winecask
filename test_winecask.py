@@ -640,6 +640,19 @@ class Commands(unittest.TestCase):
             self.assertIn("Other.ttf", quiet(S.cmd_fonts, ["ft"])[1])
         finally: S.FONT_DIRS = old
 
+    def test_audio_driver_is_looked_for_beside_wine(self):
+        a = fake_runner(f"{TMP}/au1"); b = fake_runner(f"{TMP}/au2"); c = fake_runner(f"{TMP}/au3")
+        self.assertFalse(S.wine_audio_driver(a))
+        os.makedirs(f"{TMP}/au2/lib64/wine/x86_64-windows"); open(f"{TMP}/au2/lib64/wine/x86_64-windows/winepulse.drv", "w").close()
+        os.makedirs(f"{TMP}/au3/lib/x86_64-linux-gnu/wine/x86_64-unix"); open(f"{TMP}/au3/lib/x86_64-linux-gnu/wine/x86_64-unix/winealsa.so", "w").close()
+        self.assertTrue(S.wine_audio_driver(b)); self.assertTrue(S.wine_audio_driver(c))
+
+    def test_run_warns_when_wine_has_no_audio_driver(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "au4"])
+        exe = f"{TMP}/a.exe"; open(exe, "w").close()
+        self.assertIn("no audio driver", quiet(S.cmd_run, ["--dry-run", "au4", exe])[2])
+        quiet(S.cmd_set, ["au4", "sound", "0"]); self.assertNotIn("no audio driver", quiet(S.cmd_run, ["--dry-run", "au4", exe])[2])
+
     def test_gui_hints_from_wine_errors(self):
         log = ('err:module:import_dll Library VCRUNTIME140.dll (which is needed by L"C:\\\\g\\\\a.exe") not found\nerr:module:import_dll Library d3dx9_43.dll (which is needed by L"x") not found\n'
                'err:module:import_dll Library Foo.dll (which is needed by L"x") not found\nerr:module:import_dll Library VCRUNTIME140.dll (which is needed by L"y") not found\nwine: Bad EXE format for z.exe\n')
@@ -647,6 +660,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(h[:3], ["VCRUNTIME140.dll is missing: install vcrun2022 (Components tab)", "d3dx9_43.dll is missing: install d3dx9 (Components tab)", "Foo.dll is missing: the program or its installer has to provide it"])
         self.assertEqual(len(h), 4); self.assertIn("32-bit", h[3])
         self.assertEqual(S.gui_hints("fixme:ntdll:something\nall fine"), [])
+        self.assertIn("audio driver", S.gui_hints('err:mmdevapi:init_driver No driver from L"pulse,alsa" could be initialized.')[0])
         self.assertIn("Vulkan", S.gui_hints("err:vulkan:wine_vk_init failed")[0]); self.assertIn("Reset", S.gui_hints("wine: could not load kernel32.dll, status c0000135")[0])
 
     def test_gui_retry_with_wine_errors(self):
