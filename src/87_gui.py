@@ -33,6 +33,39 @@ def runner_status(current):
     return f"Using {tilde(wine)}" if wine else "Wine not found: install Wine on this computer, or add or download a build below"
 
 
+def plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def fmt_size(b):
+    return f"{b / 1048576:.1f} MiB" if b >= 1048576 else f"{max(1, b // 1024) if b else 0} KiB"
+
+
+def saved_dir(name):
+    f = overlay_folders(name)
+    return f"{f[0]['dir']}/upper" if len(f) == 1 else overlay_root(name)
+
+
+def overlay_dialog_text(found, recover):
+    out = []
+    for x in found:
+        what = plural(x["files"], "saved file") + (f", {plural(x['gone'], 'deletion')}" if x["gone"] else "")
+        shown = x["names"][:3]; more = len(x["names"]) - len(shown)
+        out.append(f"{tilde(x['folder'])}\n{what}, {fmt_size(x['size'])}" + "".join(f"\n  {r}" for r in shown) + (f"\n  and {more} more" if more > 0 else ""))
+    tail = ("Recover copies these files into the folders above, replacing files with the same name. Files the program deleted stay in the real folder."
+            if recover else "Forget throws these files away. The real folders are not touched.")
+    return "\n\n".join(out) + f"\n\n{tail} This cannot be undone."
+
+
+def dir_result_text(lines):
+    t = "\n".join(lines)
+    m, g = re.search(r"recovered (\d+) file", t), re.search(r"forgot (\d+) program folder", t)
+    if m: out = f"Recovered {plural(int(m[1]), 'file')}."
+    elif g: out = f"Forgot the saved changes of {plural(int(g[1]), 'program folder')}."
+    else: return "Done"
+    return out + (" Files the program deleted were not deleted in the real folder." if "not deleted in the real folder" in t else "")
+
+
 def dir_choice_text(overlay):
     return "Start in the program's folder (saves there go to this prefix; the original is never changed)" if overlay else "Start in the program's folder (shared read-only: saves there fail, bubblewrap 0.11 is needed)"
 
@@ -197,8 +230,8 @@ def gui_load():
             self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add(self.env_add)
             g = self.group(sets, "Danger")
             row = self.action_row(g, "Saved changes in program folders", "What programs saved next to their exe (Start in the program's folder). Recover copies the files into the real folder", "Open", self.open_saved)
-            rb = Gtk.Button(label="Recover…", valign=Gtk.Align.CENTER); rb.connect("clicked", lambda _b: self.confirm("Recover", "dir", False, "recover", "This copies the saved files into the real program folders of")); row.add_suffix(rb)
-            self.action_row(g, "Forget saved changes in program folders", "What programs saved next to their exe (Start in the program's folder); the original folders stay as they are", "Forget…", lambda: self.confirm("Forget", "dir", False, "clear", "This discards the saved changes in program folders of"))
+            rb = Gtk.Button(label="Recover…", valign=Gtk.Align.CENTER); rb.connect("clicked", lambda _b: self.overlay_dialog(True)); row.add_suffix(rb)
+            self.action_row(g, "Forget saved changes in program folders", "What programs saved next to their exe (Start in the program's folder); the original folders stay as they are", "Forget…", lambda: self.overlay_dialog(False))
             self.action_row(g, "Reset", "Delete the Wine prefix, the program's saved data and its saved changes in program folders; settings stay", "Reset…", lambda: self.confirm("Reset", "reset", False))
             self.action_row(g, "Remove", "Reset, then forget this prefix and its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
 
@@ -423,13 +456,16 @@ def gui_load():
                 except GLib.Error as e: self.toast(str(e))
             Gtk.FileLauncher.new(Gio.File.new_for_path(d)).launch(self, None, done)
 
-        def open_saved(self):
-            d = overlay_root(self.cur) if self.cur else ""
-            if not os.path.isdir(d): self.toast("Nothing saved in program folders yet"); return
+        def open_path(self, d):
             def done(fl, res):
                 try: fl.launch_finish(res)
                 except GLib.Error as e: self.toast(str(e))
             Gtk.FileLauncher.new(Gio.File.new_for_path(d)).launch(self, None, done)
+
+        def open_saved(self):
+            d = saved_dir(self.cur) if self.cur else ""
+            if not os.path.isdir(d): self.toast("Nothing saved in program folders yet"); return
+            self.open_path(d)
 
         def on_drop(self, _t, f, _x, _y):
             path = f.get_path() if isinstance(f, Gio.File) else None
@@ -576,6 +612,30 @@ def gui_load():
             d.add_response("cancel", "Cancel"); d.add_response("go", label); d.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "go" and self.job(cmd, "--yes", n, *([verb] if verb else []), then=self.refresh))
 
+        def overlay_dialog(self, recover):
+            if not self.cur: return
+            n = self.cur; found = [x for x in overlay_folders(n) if x["files"] or x["gone"]]
+            if not found: self.toast("Nothing saved in program folders yet"); return
+            label = "Recover" if recover else "Forget"
+            d = Adw.AlertDialog(heading=f"{label} saved changes of {n}?", body=overlay_dialog_text(found, recover))
+            d.add_response("cancel", "Cancel"); d.add_response("show", "Show files"); d.add_response("go", label)
+            d.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED if recover else Adw.ResponseAppearance.DESTRUCTIVE)
+            d.set_default_response("cancel"); d.set_close_response("cancel")
+            folder = found[0]["folder"] if len(found) == 1 else None
+            report = (lambda lines: self.recovered_dialog(dir_result_text(lines), folder)) if recover else None
+            def done(dl, res):
+                r = dl.choose_finish(res)
+                if r == "show": self.open_saved()
+                elif r == "go": self.job("dir", "--yes", n, "recover" if recover else "clear", then=self.refresh, report=report)
+            d.choose(self, None, done)
+
+        def recovered_dialog(self, text, folder):
+            d = Adw.AlertDialog(heading="Saved files recovered", body=text)
+            d.add_response("close", "Close"); d.set_close_response("close")
+            if folder:
+                d.add_response("open", "Open folder"); d.set_response_appearance("open", Adw.ResponseAppearance.SUGGESTED); d.set_default_response("open")
+            d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "open" and self.open_path(folder))
+
         def pick(self, title, cb):
             f = Gtk.FileFilter(name="Windows programs")
             for s in GUI_EXTS: f.add_suffix(s)
@@ -598,15 +658,16 @@ def gui_load():
             buf = self.log_view.get_buffer(); buf.insert(buf.get_end_iter(), text)
             self.log_view.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
 
-        def job(self, *args, then=None, ok=None):
-            self.log(f"$ winecask {' '.join(args)}\n"); self.expander.set_expanded(True)
+        def job(self, *args, then=None, ok=None, report=None):
+            self.log(f"$ winecask {' '.join(args)}\n")
+            if args[0] != "dir": self.expander.set_expanded(True)
             try: p = Gio.Subprocess.new(gui_argv(*args), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
             except GLib.Error as e: self.toast(str(e)); return
             self.busy += 1; self.spinner.start()
             n0 = self.cur; before = overlay_summary(n0) if n0 and args[0] in ("run", "launch") else None
             out = Gio.DataInputStream.new(p.get_stdout_pipe()); seen = []; live = {"on": before is not None, "told": False}
             def saved_toast():
-                self.toast("The program saved files in its folder; they are kept in the prefix", "Recover…", lambda: self.confirm("Recover", "dir", False, "recover", "This copies the saved files into the real program folders of"))
+                self.toast("The program saved files in its folder; they are kept in the prefix", "Recover…", lambda: self.overlay_dialog(True))
             def tick():
                 if live["on"] and not live["told"] and n0 == self.cur:
                     after = overlay_summary(n0)
@@ -621,7 +682,9 @@ def gui_load():
                 for h in gui_hints("\n".join(seen)) if args[0] in ("run", "launch", "install") else []: self.log(f"hint: {h}\n")
                 again = with_wine_errors(args) if rc else None
                 if again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
+                elif args[0] == "dir" and rc == 0: (report or (lambda lines: self.toast(dir_result_text(lines))))(seen)
                 else: self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
+                if rc and args[0] == "dir": self.expander.set_expanded(True)
                 after = overlay_summary(n0) if before is not None else None
                 if after and after != before and n0 == self.cur and not live["told"]: saved_toast()
                 if ok and rc == 0: ok()

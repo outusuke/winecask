@@ -637,6 +637,20 @@ class Commands(unittest.TestCase):
         self.assertEqual(err.count("saved files"), 1); self.assertIn("/g:", err); self.assertIn("dir ln list", err)
         self.assertEqual(quiet(lambda: S.wait_notifying(Proc(), "ln", [], poll=0.01))[2], "")
 
+    def test_overlay_dialog_and_result_texts(self):
+        S.ensure_overlay("ov5", "/g"); up = f"{S.overlay_dir('ov5', '/g')}/upper"
+        self.assertEqual(S.saved_dir("ov5"), up)
+        for n in ("a.dat", "b.dat", "c.dat", "d.dat"): open(f"{up}/{n}", "w").write("x" * 600)
+        t = S.overlay_dialog_text(S.overlay_folders("ov5"), True)
+        self.assertIn("/g\n4 saved files, 2 KiB\n  a.dat", t); self.assertIn("and 1 more", t); self.assertNotIn("d.dat", t)
+        self.assertIn("replacing files with the same name", t); self.assertIn("cannot be undone", t)
+        t = S.overlay_dialog_text(S.overlay_folders("ov5"), False); self.assertIn("throws these files away", t); self.assertNotIn("replacing", t)
+        S.ensure_overlay("ov5", "/h"); self.assertEqual(S.saved_dir("ov5"), S.overlay_root("ov5"))
+        self.assertEqual((S.plural(1, "file"), S.plural(2, "file"), S.fmt_size(0), S.fmt_size(300), S.fmt_size(5 << 20)), ("1 file", "2 files", "0 KiB", "1 KiB", "5.0 MiB"))
+        self.assertEqual(S.dir_result_text(["recovered 1 file(s)"]), "Recovered 1 file.")
+        self.assertEqual(S.dir_result_text(["winecask: /g: 1 deleted file(s) were not deleted in the real folder", "recovered 3 file(s)"]), "Recovered 3 files. Files the program deleted were not deleted in the real folder.")
+        self.assertEqual(S.dir_result_text(["forgot 2 program folder(s)"]), "Forgot the saved changes of 2 program folders."); self.assertEqual(S.dir_result_text([]), "Done")
+
     def test_reset_and_remove_clear_overlays(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov2"])
         S.ensure_overlay("ov2", "/games/a")
@@ -1420,6 +1434,24 @@ class Gui(unittest.TestCase):
             self.assertTrue(self.spin(lambda: done))
         finally: w.toast, S.gui_argv, S.LIVE_POLL = real, argv, poll
         self.assertEqual([c for c in calls if "saved files" in c], [calls[0]])
+
+    def test_15_recover_and_forget_report_without_the_log(self):
+        w = self.win; self.select("gui1"); toasts, dialogs, opened = [], [], []
+        real = w.toast, w.recovered_dialog, w.open_path
+        w.toast = lambda text, button=None, then=None: toasts.append(text)
+        w.recovered_dialog = lambda text, folder: dialogs.append((text, folder)); w.open_path = opened.append
+        try:
+            shutil.rmtree(S.overlay_root("gui1"), ignore_errors=True); w.overlay_dialog(True); w.overlay_dialog(False); w.open_saved()
+            self.assertEqual(toasts, ["Nothing saved in program folders yet"] * 3)
+            dest = tempfile.mkdtemp(dir=TMP); S.ensure_overlay("gui1", dest); up = f"{S.overlay_dir('gui1', dest)}/upper"
+            open(f"{up}/s.dat", "w").close(); w.open_saved(); self.assertEqual(opened, [up])
+            w.expander.set_expanded(False); done = []
+            w.job("dir", "--yes", "gui1", "recover", then=lambda: done.append(1), report=lambda lines: dialogs.append((S.dir_result_text(lines), dest))); self.assertTrue(self.spin(lambda: done))
+            S.ensure_overlay("gui1", dest); open(f"{S.overlay_dir('gui1', dest)}/upper/t.dat", "w").close()
+            w.job("dir", "--yes", "gui1", "clear", then=lambda: done.append(2)); self.assertTrue(self.spin(lambda: len(done) == 2))
+        finally: w.toast, w.recovered_dialog, w.open_path = real
+        self.assertEqual(dialogs, [("Recovered 1 file.", dest)]); self.assertTrue(os.path.exists(f"{dest}/s.dat"))
+        self.assertEqual(toasts[-1], "Forgot the saved changes of 1 program folder."); self.assertFalse(w.expander.get_expanded())
 
     def test_13_failed_run_offers_wine_errors(self):
         w = self.win; self.select("gui1"); calls = []; real = w.toast
