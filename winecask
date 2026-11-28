@@ -76,7 +76,8 @@ DXVK_DLLS = ("d3d9", "d3d10core", "d3d11", "dxgi")
 VKD3D_DLLS = ("d3d12", "d3d12core")
 # Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
 PROGRAM_SWITCHES = ("dxvk", "vkd3d", "mangohud")
-PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES}}
+PROGRAM_CHOICES = {"display": r"(?:auto|wayland|x11|both)?", "sync": f"(?:{'|'.join(SYNC_MODES)})?", "winver": TEXTS["winver"], "winedebug": TEXTS["winedebug"]}
+PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES}, **PROGRAM_CHOICES}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
 RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--debug"), ("--env",))
 OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--debug": "winedebug"}
@@ -331,7 +332,7 @@ def set_program(cfg, prog, field, value):
     if not name_ok(prog): return f"'{prog}' is not a usable program name"
     if field != "env" and field not in PROGRAM_TEXTS: return f"unknown program field '{field}'; known: {', '.join(list(PROGRAM_TEXTS) + ['env'])}"
     p = copy.deepcopy(cfg["programs"].get(prog) or {**{k: "" for k in PROGRAM_TEXTS}, "env": []})
-    if field in PROGRAM_SWITCHES and value == "default": value = ""
+    if (field in PROGRAM_SWITCHES or field in PROGRAM_CHOICES) and value == "default": value = ""
     if field == "env":
         tmp = {"setenv": p["env"]}
         e = set_value(tmp, "setenv", value)
@@ -352,17 +353,19 @@ def program_lines(cfg):
     for n, p in cfg["programs"].items():
         out.append(f"{n:<16} {p['exe']} {p['args']}".rstrip())
         if p["workdir"]: out.append(f"{'':<16} workdir {p['workdir']}")
-        out += [f"{'':<16} {k} {p[k]}" for k in PROGRAM_SWITCHES if p[k]]
+        out += [f"{'':<16} {k} {p[k]}" for k in (*PROGRAM_SWITCHES, *PROGRAM_CHOICES) if p[k]]
         if p["dir"] == "1": out.append(f"{'':<16} dir 1 (starts in its folder; saves there go to this prefix, the original is never changed)")
         out += [f"{'':<16} env {v}" for v in p["env"]]
     return out
 
 
 def program_cfg(cfg, prog):
-    """The prefix settings as this saved program runs: its variables on top of the prefix's, its workdir and its DXVK, VKD3D and MangoHud choices instead."""
+    """The prefix settings as this saved program runs: its variables on top of the prefix's, its workdir, display, sync, Windows version, WINEDEBUG and DXVK, VKD3D and MangoHud choices instead."""
     c = copy.deepcopy(cfg)
     for k in PROGRAM_SWITCHES:
         if prog[k]: c[k] = prog[k] == "1"
+    for k in PROGRAM_CHOICES:
+        if prog[k]: c[k] = prog[k]
     for v in prog["env"]: set_value(c, "setenv", v)
     if prog["workdir"]: c["workdir"] = prog["workdir"]
     return c
@@ -1432,8 +1435,8 @@ def reg_unescape(s):
     return re.sub(r"\\x([0-9a-fA-F]{4})|\\(.)", lambda m: chr(int(m[1], 16)) if m[1] else m[2], s)
 
 
-def installed_programs(name):
-    """[(key, name)] of the programs that registered an uninstaller in this prefix, by name. Reads the registry files; Wine is not started."""
+def uninstall_entries(name):
+    """{key: {value name: value}} of the Uninstall keys in this prefix's registry files; Wine is not started."""
     found = {}
     for f in ("system.reg", "user.reg"):
         try:
@@ -1448,7 +1451,23 @@ def installed_programs(name):
                 s, d = REG_STRING.match(line), REG_DWORD.match(line)
                 if s: cur[reg_unescape(s[1])] = reg_unescape(s[2])
                 elif d: cur[reg_unescape(d[1])] = int(d[2], 16)
-    return sorted(((k, v["DisplayName"]) for k, v in found.items() if v.get("DisplayName") and v.get("UninstallString") and not v.get("SystemComponent")), key=lambda x: (x[1].lower(), x[0]))
+    return found
+
+
+def installed_programs(name):
+    """[(key, name)] of the programs that registered an uninstaller in this prefix, by name."""
+    return sorted(((k, v["DisplayName"]) for k, v in uninstall_entries(name).items() if v.get("DisplayName") and v.get("UninstallString") and not v.get("SystemComponent")), key=lambda x: (x[1].lower(), x[0]))
+
+
+def installed_exe(entry):
+    """The program file an installed program's DisplayIcon points at, or "" when it names none (or only its uninstaller)."""
+    v = entry.get("DisplayIcon", "").strip()
+    v = v[1:].split('"')[0] if v.startswith('"') else re.sub(r",-?\d+$", "", v)
+    return v if v.lower().endswith(".exe") and not re.search(r"unins", re.split(r"[\\/]", v)[-1].lower()) else ""
+
+
+def program_name(s):
+    return re.sub(r"[^A-Za-z0-9._-]", "-", s)[:48].lstrip("-._") or "program"
 
 
 def cmd_uninstall(a):
@@ -1522,6 +1541,85 @@ def cmd_desktop(a):
     else: print(f"to make double-click use it: winecask desktop --default {name}")
 
 
+def menu_path(name, prog):
+    return os.path.join(desktop_dir(), f"winecask-{name}--{prog}.desktop")
+
+
+def icon_dir():
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "icons", "hicolor")
+
+
+def icon_files(name, prog):
+    return glob.glob(f"{icon_dir()}/*/apps/winecask-{name}--{prog}.png")
+
+
+def host_exe(name, exe):
+    """Where a saved program's file is on the host: a C: path is looked up in the prefix, ignoring case like Windows does; None if it is not there."""
+    m = re.match(r"[Cc]:[\\/](.*)", exe)
+    if not m: return exe if os.path.isfile(exe) else None
+    cur = f"{private_home(name)}/.wine/drive_c"
+    for part in re.split(r"[\\/]+", m[1]):
+        try: hit = next((e for e in os.listdir(cur) if e.lower() == part.lower()), None)
+        except OSError: return None
+        if hit is None: return None
+        cur = f"{cur}/{hit}"
+    return cur if os.path.isfile(cur) else None
+
+
+def install_icon(name, prog, exe):
+    """Pulls the program's own icon out of its .exe (needs icoutils) into the user's icon theme; returns (icon name, why it is the generic "wine" one or "")."""
+    src = host_exe(name, exe)
+    if not src: return "wine", f"{exe} was not found on this computer or in the prefix"
+    if not (shutil.which("wrestool") and shutil.which("icotool")): return "wine", "wrestool and icotool are missing (install icoutils)"
+    with tempfile.TemporaryDirectory() as tmp:
+        run = lambda *c: subprocess.run(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode
+        run("wrestool", "-x", "-t", "14", "-o", tmp, src)
+        icos = sorted(glob.glob(f"{tmp}/*.ico"))
+        if not icos: return "wine", f"{os.path.basename(src)} has no icon wrestool can read"
+        if run("icotool", "-x", "-o", tmp, icos[0]): return "wine", "icotool could not convert its icon"
+        sized = [(int(m[1]), f) for f in glob.glob(f"{tmp}/*.png") if (m := re.search(r"_(\d+)x\d+x\d+\.png$", f)) and int(m[1]) <= 256]
+        if not sized: return "wine", "its icon has no size up to 256 pixels"
+        size, png = max(sized)
+        dest = f"{icon_dir()}/{size}x{size}/apps/winecask-{name}--{prog}.png"
+        os.makedirs(os.path.dirname(dest), exist_ok=True); shutil.copyfile(png, dest)
+    if shutil.which("gtk-update-icon-cache"): subprocess.run(["gtk-update-icon-cache", "-q", "-t", icon_dir()], check=False)
+    return f"winecask-{name}--{prog}", ""
+
+
+def program_desktop_text(name, prog, script, icon="wine"):
+    ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} launch {desktop_quote(name)} {desktop_quote(prog)}".replace("\\", "\\\\")
+    return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\nCategories=Game;\nStartupNotify=true\n"
+
+
+def drop_menu_entry(name, prog):
+    path = menu_path(name, prog)
+    for f in icon_files(name, prog): os.unlink(f)
+    if not os.path.exists(path): return None
+    os.unlink(path)
+    if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+    return path
+
+
+def cmd_menu(a):
+    o, a = parse_args(a, ("--remove", "--dry-run"))
+    if len(a) != 2: die("usage: winecask menu [--remove] [--dry-run] NAME PROGRAM   (application menu entry for a saved program, see 'winecask program')")
+    name = check_name(a[0]); cfg = load_conf(name)
+    if o.get("--remove"):
+        gone = drop_menu_entry(name, a[1])
+        if gone: print(f"removed {tilde(gone)}")
+        return
+    if a[1] not in cfg["programs"]: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
+    path, script = menu_path(name, a[1]), os.path.realpath(__file__)
+    if o.get("--dry-run"): print(f"# {path}\n{program_desktop_text(name, a[1], script)}", end=""); return
+    icon, why = install_icon(name, a[1], cfg["programs"][a[1]]["exe"])
+    text = program_desktop_text(name, a[1], script, icon)
+    os.makedirs(desktop_dir(), exist_ok=True)
+    write_atomic(path, text)
+    print(f"wrote {tilde(path)}")
+    if why: print(f"generic icon: {why}")
+    if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+
+
 def app_desktop_text(script):
     ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} gui".replace("\\", "\\\\")
     return (f"[Desktop Entry]\nType=Application\nName=winecask\nComment=Run Windows programs with Wine in a bubblewrap sandbox\nExec={ex}\nIcon=wine\n"
@@ -1579,7 +1677,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | remove PROG"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | remove PROG | import KEY"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)
@@ -1592,6 +1690,16 @@ def cmd_program(a):
         err = err or set_program(cfg, rest[0], rest[1], " ".join(rest[2:]))
     elif verb == "remove" and len(rest) == 1:
         err = None if cfg["programs"].pop(rest[0], None) else f"no program '{rest[0]}'"
+        if not err: drop_menu_entry(name, rest[0])
+    elif verb == "import" and len(rest) == 1:
+        title = dict(installed_programs(name)).get(rest[0])
+        if not title: die(f"no installed program with key '{rest[0]}' in {name} (winecask uninstall {name} lists them)")
+        exe = installed_exe(uninstall_entries(name)[rest[0]])
+        if not exe: die(f"'{title}' did not record which file starts it; use: winecask program {name} add PROG EXE")
+        prog = program_name(title)
+        if prog in cfg["programs"]: die(f"'{prog}' is already saved in {name}")
+        err = set_program(cfg, prog, "exe", exe)
+        if not err: print(prog)
     else: die(usage)
     if err: die(err)
     save_conf(name, cfg)
@@ -1706,6 +1814,9 @@ def cmd_remove(a):
     if len(a) != 1: die("usage: winecask remove [--yes] NAME   (reset, then forget the prefix and its settings)")
     name = check_name(a[0]); load_conf(name)
     if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name}?", o.get("--yes")): die("not deleted")
+    cfg = load_conf(name)
+    for prog in cfg["programs"]: drop_menu_entry(name, prog)
+    if os.path.exists(os.path.join(desktop_dir(), f"winecask-{name}.desktop")): cmd_desktop(["--remove", name])
     shutil.rmtree(prefix_root(name), ignore_errors=True)
     os.unlink(conf_path(name))
     print(f"removed {name}")
@@ -1799,7 +1910,8 @@ def doctor_rows(lines):
 def program_tags(p):
     """Short text for a saved program's own DXVK, VKD3D and MangoHud choices, e.g. 'MangoHud on'."""
     names = {k: title for k, title, _s in GUI_RUN_SWITCHES}
-    return ", ".join(f"{names[k]} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_SWITCHES if p[k])
+    tags = [f"{names[k]} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_SWITCHES if p[k]]
+    return ", ".join(tags + [f"{k} {p[k]}" for k in PROGRAM_CHOICES if p[k]])
 
 
 def saved_groups(found, now=None):
@@ -1995,6 +2107,8 @@ def gui_load():
             self.prog_rows = []
             self.prog_add = Adw.ActionRow(title="Save a program", subtitle="Pick an .exe; arguments and variables per program: winecask program"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: self.pick("Choose a program", self.on_prog_add)); self.prog_add.add_suffix(b); self.prog_group.add(self.prog_add)
+            self.prog_inst = Adw.ActionRow(title="Save an installed program", subtitle="Programs installed in this prefix"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b: self.import_dialog()); self.prog_inst.add_suffix(b); self.prog_group.add(self.prog_inst)
             g = self.group(progs, "Files")
             self.action_row(g, "Browse files", "Open this prefix's C: drive in your file manager", "Open", self.open_files)
             self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
@@ -2245,15 +2359,17 @@ def gui_load():
             cfg = load_conf(self.cur); set_value(cfg, "setenv", "-" + key); save_conf(self.cur, cfg); self.fill_env(cfg)
 
         def fill_programs(self, cfg):
-            for r in self.prog_rows + [self.prog_add]: self.prog_group.remove(r)
+            for r in self.prog_rows + [self.prog_add, self.prog_inst]: self.prog_group.remove(r)
             self.prog_rows = []
             for n, p in cfg["programs"].items():
                 r = Adw.ActionRow(title=n, subtitle="\n".join(x for x in (f"{p['exe']} {p['args']}".strip(), program_tags(p)) if x), use_markup=False)
                 run = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); run.connect("clicked", lambda _b, n=n: self.job("launch", self.cur, n))
                 opts = Gtk.Button(icon_name="emblem-system-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Options for this program", css_classes=["flat"]); opts.connect("clicked", lambda _b, n=n: self.program_dialog(n))
-                r.add_suffix(run); r.add_suffix(opts); r.add_suffix(self.trash(lambda n=n: self.on_prog_del(n)))
+                pin = Gtk.ToggleButton(icon_name="view-app-grid-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Show in the application menu", css_classes=["flat"], active=os.path.exists(menu_path(self.cur, n)))
+                pin.connect("toggled", lambda b, n=n: self.job("menu", *(() if b.get_active() else ("--remove",)), self.cur, n))
+                r.add_suffix(run); r.add_suffix(pin); r.add_suffix(opts); r.add_suffix(self.trash(lambda n=n: self.on_prog_del(n)))
                 self.prog_group.add(r); self.prog_rows.append(r)
-            self.prog_group.add(self.prog_add)
+            self.prog_group.add(self.prog_add); self.prog_group.add(self.prog_inst)
 
         def fill_folders(self, cfg):
             for r in self.folder_rows + [self.folder_add]: self.folder_group.remove(r)
@@ -2319,7 +2435,7 @@ def gui_load():
 
         def save_program(self, path, opts):
             cfg = load_conf(self.cur)
-            name = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.splitext(os.path.basename(path))[0])[:48].lstrip("-._") or "program"
+            name = program_name(os.path.splitext(os.path.basename(path))[0])
             e = set_program(cfg, name, "exe", path) or set_program(cfg, name, "dir", "1" if opts["dir"] else "0")
             for tok in opts["env"].split(): e = e or set_program(cfg, name, "env", tok)
             if e: self.toast(e); return
@@ -2338,11 +2454,17 @@ def gui_load():
             for key, title, sub in (x for x in GUI_RUN_SWITCHES if x[0] in PROGRAM_SWITCHES):
                 row = Adw.ComboRow(title=title, subtitle=sub, model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
                 row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); g.add(row)
+            for key, title, vals in (("display", "Display", GUI_DISPLAYS), ("sync", "Synchronization", SYNC_MODES), ("winver", "Windows version", WINVERS)):
+                row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"Same as prefix ({cfg[key] or 'default'})", *vals]), selected=vals.index(p[key]) + 1 if p[key] in vals else 0)
+                row.connect("notify::selected", lambda r, _p, key=key, vals=vals: self.set_program_field(name, key, "" if r.get_selected() == 0 else vals[r.get_selected() - 1])); g.add(row)
+            for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
+                row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)
+                row.connect("apply", lambda r, key=key: self.set_program_field(name, key, r.get_text().strip())); g.add(row)
             body = Adw.ToolbarView(content=page); body.add_top_bar(Adw.HeaderBar())
             Adw.Dialog(title=name, content_width=480, child=body).present(self)
 
         def on_prog_del(self, name):
-            cfg = load_conf(self.cur); cfg["programs"].pop(name, None); save_conf(self.cur, cfg); self.fill_programs(cfg)
+            cfg = load_conf(self.cur); cfg["programs"].pop(name, None); save_conf(self.cur, cfg); drop_menu_entry(self.cur, name); self.fill_programs(cfg)
 
         def on_menu(self, row, _p):
             if self.loading or not self.cur: return
@@ -2522,6 +2644,22 @@ def gui_load():
                 if dl.choose_finish(res) == "go" and row: self.job("uninstall", n, progs[row.get_index()][0], then=self.refresh)
             d.choose(self, None, done)
 
+        def import_dialog(self):
+            if not self.cur: return
+            n = self.cur; progs = installed_programs(n)
+            if not progs: self.toast("No installed programs found in this prefix"); return
+            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.SINGLE)
+            for key, title in progs: lst.append(Adw.ActionRow(title=title, subtitle=key, use_markup=False))
+            lst.select_row(lst.get_row_at_index(0))
+            d = Adw.AlertDialog(heading=f"Save an installed program from {n}", body="It is added to Saved programs, where it can be shown in the application menu.")
+            d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            d.add_response("close", "Close"); d.add_response("go", "Save"); d.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+            d.set_default_response("go"); d.set_close_response("close")
+            def done(dl, res):
+                row = lst.get_selected_row()
+                if dl.choose_finish(res) == "go" and row: self.job("program", n, "import", progs[row.get_index()][0], then=lambda: self.fill_programs(load_conf(n)))
+            d.choose(self, None, done)
+
         def show_review(self, name):
             row = self.prefix_rows.get(name)
             if not row: self.toast(f"No prefix named {name}"); return
@@ -2625,6 +2763,7 @@ winecask install [--net] [--dir] NAME SETUP      run an installer: no controller
 winecask uninstall NAME [KEY]                      list installed programs, or run the uninstaller of one (no network, no controllers)
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
 winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler (opens files with 'run NAME')
+winecask menu [--remove] NAME PROGRAM              application menu entry for a saved program
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings (no command at all opens it)
 winecask self-install [--remove]                 copy winecask to ~/.local/bin and add the window to the application menu
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
@@ -2637,7 +2776,7 @@ winecask runner remove [--yes] NAME              delete a Wine build; refused wh
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner}
 
 

@@ -1338,6 +1338,61 @@ class Desktop(unittest.TestCase):
         if v: self.assertEqual(subprocess.run([v, f], capture_output=True, text=True).returncode, 0)
         self.assertEqual(quiet(S.cmd_desktop, ["--remove", "dsk"])[0], 0); self.assertFalse(os.path.exists(f))
 
+    def test_program_display_and_other_choices_reach_launch(self):
+        S.save_conf("pc", S.default_conf()); quiet(S.cmd_program, ["pc", "add", "g", "C:\\g.exe"])
+        for k, v in (("display", "x11"), ("sync", "esync"), ("winver", "win7"), ("winedebug", "err+all")): self.assertEqual(quiet(S.cmd_program, ["pc", "set", "g", k, v])[0], 0)
+        c = S.program_cfg(S.load_conf("pc"), S.load_conf("pc")["programs"]["g"]); self.assertEqual((c["display"], c["sync"], c["winver"], c["winedebug"]), ("x11", "esync", "win7", "err+all"))
+        self.assertIn("display x11", quiet(S.cmd_program, ["pc", "list"])[1])
+        self.assertEqual(quiet(S.cmd_program, ["pc", "set", "g", "display", "kde"])[0], 1)
+        quiet(S.cmd_program, ["pc", "set", "g", "display", "default"]); self.assertNotIn("display", quiet(S.cmd_program, ["pc", "list"])[1])
+        self.assertEqual(S.program_cfg(S.load_conf("pc"), S.load_conf("pc")["programs"]["g"])["display"], "auto")
+
+    def test_remove_prefix_drops_its_menu_entries(self):
+        S.save_conf("rm", S.default_conf()); quiet(S.cmd_program, ["rm", "add", "g", "C:\\g.exe"]); quiet(S.cmd_menu, ["rm", "g"]); quiet(S.cmd_desktop, ["rm"])
+        a = f"{self.xdg}/applications"; self.assertTrue(os.path.exists(f"{a}/winecask-rm--g.desktop"))
+        self.assertEqual(quiet(S.cmd_remove, ["--yes", "rm"])[0], 0)
+        self.assertFalse(os.path.exists(f"{a}/winecask-rm--g.desktop")); self.assertFalse(os.path.exists(f"{a}/winecask-rm.desktop"))
+
+    def test_menu_entry_takes_the_exe_icon_when_icoutils_exist(self):
+        S.save_conf("ic", S.default_conf()); d = f"{S.private_home('ic')}/.wine/drive_c/Games"; os.makedirs(d); open(f"{d}/A.EXE", "w").close()
+        quiet(S.cmd_program, ["ic", "add", "g", "C:\\games\\a.exe"])
+        bin_dir = tempfile.mkdtemp(dir=TMP); old = os.environ["PATH"]
+        for tool, body in (("wrestool", 'while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; shift; done; touch "$o/a.ico"'),
+                           ("icotool", 'while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; shift; done; touch "$o/a_1_32x32x32.png" "$o/a_2_48x48x32.png"')):
+            with open(f"{bin_dir}/{tool}", "w") as f: f.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(f"{bin_dir}/{tool}", 0o755)
+        os.environ["PATH"] = f"{bin_dir}:{old}"
+        try: self.assertEqual(quiet(S.cmd_menu, ["ic", "g"])[0], 0)
+        finally: os.environ["PATH"] = old
+        png = f"{self.xdg}/icons/hicolor/48x48/apps/winecask-ic--g.png"
+        self.assertTrue(os.path.isfile(png)); self.assertIn("Icon=winecask-ic--g\n", open(f"{self.xdg}/applications/winecask-ic--g.desktop").read())
+        quiet(S.cmd_menu, ["--remove", "ic", "g"]); self.assertFalse(os.path.exists(png))
+        quiet(S.cmd_program, ["ic", "add", "h", "C:\\games\\none.exe"]); self.assertIn("generic icon: C:\\games\\none.exe was not found", quiet(S.cmd_menu, ["ic", "h"])[1])
+
+    def test_menu_entry_for_a_saved_program(self):
+        S.save_conf("mn", S.default_conf()); quiet(S.cmd_program, ["mn", "add", "g", "C:\\g.exe", "-x"])
+        f = f"{self.xdg}/applications/winecask-mn--g.desktop"
+        self.assertEqual(quiet(S.cmd_menu, ["--dry-run", "mn", "g"])[0], 0); self.assertFalse(os.path.exists(f))
+        code, out, err = quiet(S.cmd_menu, ["mn", "g"]); self.assertEqual(code, 0, err)
+        with open(f) as fh: text = fh.read()
+        self.assertEqual(self.exec_args(text)[2:], ["launch", "mn", "g"]); self.assertNotIn("NoDisplay", text)
+        v = shutil.which("desktop-file-validate")
+        if v: self.assertEqual(subprocess.run([v, f], capture_output=True, text=True).returncode, 0)
+        self.assertEqual(quiet(S.cmd_menu, ["mn", "nope"])[0], 1)
+        quiet(S.cmd_program, ["mn", "remove", "g"]); self.assertFalse(os.path.exists(f))
+
+    def test_import_installed_program_uses_its_icon_exe(self):
+        S.save_conf("im", S.default_conf()); w = f"{S.private_home('im')}/.wine"; os.makedirs(w, exist_ok=True)
+        U = r"[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+        with open(f"{w}/user.reg", "w") as f:
+            f.write("\n".join([U + "A]", r'"DisplayName"="Alpha Game"', r'"UninstallString"="x"', r'"DisplayIcon"="\"C:\\Games\\a.exe\",0"', "",
+                               U + "B]", r'"DisplayName"="Beta"', r'"UninstallString"="x"', r'"DisplayIcon"="C:\\b\\unins000.exe"', ""]))
+        self.assertEqual(quiet(S.cmd_program, ["im", "import", "A"])[0], 0)
+        self.assertIn("Alpha-Game       C:\\Games\\a.exe", quiet(S.cmd_program, ["im", "list"])[1])
+        self.assertEqual(quiet(S.cmd_program, ["im", "import", "A"])[0], 1)
+        self.assertEqual(quiet(S.cmd_program, ["im", "import", "B"])[0], 1)
+        self.assertEqual(quiet(S.cmd_program, ["im", "import", "Z"])[0], 1)
+
     def test_self_install_copies_and_adds_the_menu_entry(self):
         dest, entry = f"{TMP}/.local/bin/winecask", f"{self.xdg}/applications/{S.APP_ID}.desktop"
         self.assertEqual(quiet(S.cmd_self_install, ["--dry-run"])[0], 0); self.assertFalse(os.path.exists(dest)); self.assertFalse(os.path.exists(entry))

@@ -57,7 +57,8 @@ def doctor_rows(lines):
 def program_tags(p):
     """Short text for a saved program's own DXVK, VKD3D and MangoHud choices, e.g. 'MangoHud on'."""
     names = {k: title for k, title, _s in GUI_RUN_SWITCHES}
-    return ", ".join(f"{names[k]} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_SWITCHES if p[k])
+    tags = [f"{names[k]} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_SWITCHES if p[k]]
+    return ", ".join(tags + [f"{k} {p[k]}" for k in PROGRAM_CHOICES if p[k]])
 
 
 def saved_groups(found, now=None):
@@ -253,6 +254,8 @@ def gui_load():
             self.prog_rows = []
             self.prog_add = Adw.ActionRow(title="Save a program", subtitle="Pick an .exe; arguments and variables per program: winecask program"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: self.pick("Choose a program", self.on_prog_add)); self.prog_add.add_suffix(b); self.prog_group.add(self.prog_add)
+            self.prog_inst = Adw.ActionRow(title="Save an installed program", subtitle="Programs installed in this prefix"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b: self.import_dialog()); self.prog_inst.add_suffix(b); self.prog_group.add(self.prog_inst)
             g = self.group(progs, "Files")
             self.action_row(g, "Browse files", "Open this prefix's C: drive in your file manager", "Open", self.open_files)
             self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
@@ -503,15 +506,17 @@ def gui_load():
             cfg = load_conf(self.cur); set_value(cfg, "setenv", "-" + key); save_conf(self.cur, cfg); self.fill_env(cfg)
 
         def fill_programs(self, cfg):
-            for r in self.prog_rows + [self.prog_add]: self.prog_group.remove(r)
+            for r in self.prog_rows + [self.prog_add, self.prog_inst]: self.prog_group.remove(r)
             self.prog_rows = []
             for n, p in cfg["programs"].items():
                 r = Adw.ActionRow(title=n, subtitle="\n".join(x for x in (f"{p['exe']} {p['args']}".strip(), program_tags(p)) if x), use_markup=False)
                 run = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); run.connect("clicked", lambda _b, n=n: self.job("launch", self.cur, n))
                 opts = Gtk.Button(icon_name="emblem-system-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Options for this program", css_classes=["flat"]); opts.connect("clicked", lambda _b, n=n: self.program_dialog(n))
-                r.add_suffix(run); r.add_suffix(opts); r.add_suffix(self.trash(lambda n=n: self.on_prog_del(n)))
+                pin = Gtk.ToggleButton(icon_name="view-app-grid-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Show in the application menu", css_classes=["flat"], active=os.path.exists(menu_path(self.cur, n)))
+                pin.connect("toggled", lambda b, n=n: self.job("menu", *(() if b.get_active() else ("--remove",)), self.cur, n))
+                r.add_suffix(run); r.add_suffix(pin); r.add_suffix(opts); r.add_suffix(self.trash(lambda n=n: self.on_prog_del(n)))
                 self.prog_group.add(r); self.prog_rows.append(r)
-            self.prog_group.add(self.prog_add)
+            self.prog_group.add(self.prog_add); self.prog_group.add(self.prog_inst)
 
         def fill_folders(self, cfg):
             for r in self.folder_rows + [self.folder_add]: self.folder_group.remove(r)
@@ -577,7 +582,7 @@ def gui_load():
 
         def save_program(self, path, opts):
             cfg = load_conf(self.cur)
-            name = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.splitext(os.path.basename(path))[0])[:48].lstrip("-._") or "program"
+            name = program_name(os.path.splitext(os.path.basename(path))[0])
             e = set_program(cfg, name, "exe", path) or set_program(cfg, name, "dir", "1" if opts["dir"] else "0")
             for tok in opts["env"].split(): e = e or set_program(cfg, name, "env", tok)
             if e: self.toast(e); return
@@ -596,11 +601,17 @@ def gui_load():
             for key, title, sub in (x for x in GUI_RUN_SWITCHES if x[0] in PROGRAM_SWITCHES):
                 row = Adw.ComboRow(title=title, subtitle=sub, model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
                 row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); g.add(row)
+            for key, title, vals in (("display", "Display", GUI_DISPLAYS), ("sync", "Synchronization", SYNC_MODES), ("winver", "Windows version", WINVERS)):
+                row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"Same as prefix ({cfg[key] or 'default'})", *vals]), selected=vals.index(p[key]) + 1 if p[key] in vals else 0)
+                row.connect("notify::selected", lambda r, _p, key=key, vals=vals: self.set_program_field(name, key, "" if r.get_selected() == 0 else vals[r.get_selected() - 1])); g.add(row)
+            for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
+                row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)
+                row.connect("apply", lambda r, key=key: self.set_program_field(name, key, r.get_text().strip())); g.add(row)
             body = Adw.ToolbarView(content=page); body.add_top_bar(Adw.HeaderBar())
             Adw.Dialog(title=name, content_width=480, child=body).present(self)
 
         def on_prog_del(self, name):
-            cfg = load_conf(self.cur); cfg["programs"].pop(name, None); save_conf(self.cur, cfg); self.fill_programs(cfg)
+            cfg = load_conf(self.cur); cfg["programs"].pop(name, None); save_conf(self.cur, cfg); drop_menu_entry(self.cur, name); self.fill_programs(cfg)
 
         def on_menu(self, row, _p):
             if self.loading or not self.cur: return
@@ -778,6 +789,22 @@ def gui_load():
             def done(dl, res):
                 row = lst.get_selected_row()
                 if dl.choose_finish(res) == "go" and row: self.job("uninstall", n, progs[row.get_index()][0], then=self.refresh)
+            d.choose(self, None, done)
+
+        def import_dialog(self):
+            if not self.cur: return
+            n = self.cur; progs = installed_programs(n)
+            if not progs: self.toast("No installed programs found in this prefix"); return
+            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.SINGLE)
+            for key, title in progs: lst.append(Adw.ActionRow(title=title, subtitle=key, use_markup=False))
+            lst.select_row(lst.get_row_at_index(0))
+            d = Adw.AlertDialog(heading=f"Save an installed program from {n}", body="It is added to Saved programs, where it can be shown in the application menu.")
+            d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            d.add_response("close", "Close"); d.add_response("go", "Save"); d.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+            d.set_default_response("go"); d.set_close_response("close")
+            def done(dl, res):
+                row = lst.get_selected_row()
+                if dl.choose_finish(res) == "go" and row: self.job("program", n, "import", progs[row.get_index()][0], then=lambda: self.fill_programs(load_conf(n)))
             d.choose(self, None, done)
 
         def show_review(self, name):

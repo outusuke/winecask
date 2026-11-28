@@ -373,8 +373,8 @@ def reg_unescape(s):
     return re.sub(r"\\x([0-9a-fA-F]{4})|\\(.)", lambda m: chr(int(m[1], 16)) if m[1] else m[2], s)
 
 
-def installed_programs(name):
-    """[(key, name)] of the programs that registered an uninstaller in this prefix, by name. Reads the registry files; Wine is not started."""
+def uninstall_entries(name):
+    """{key: {value name: value}} of the Uninstall keys in this prefix's registry files; Wine is not started."""
     found = {}
     for f in ("system.reg", "user.reg"):
         try:
@@ -389,7 +389,23 @@ def installed_programs(name):
                 s, d = REG_STRING.match(line), REG_DWORD.match(line)
                 if s: cur[reg_unescape(s[1])] = reg_unescape(s[2])
                 elif d: cur[reg_unescape(d[1])] = int(d[2], 16)
-    return sorted(((k, v["DisplayName"]) for k, v in found.items() if v.get("DisplayName") and v.get("UninstallString") and not v.get("SystemComponent")), key=lambda x: (x[1].lower(), x[0]))
+    return found
+
+
+def installed_programs(name):
+    """[(key, name)] of the programs that registered an uninstaller in this prefix, by name."""
+    return sorted(((k, v["DisplayName"]) for k, v in uninstall_entries(name).items() if v.get("DisplayName") and v.get("UninstallString") and not v.get("SystemComponent")), key=lambda x: (x[1].lower(), x[0]))
+
+
+def installed_exe(entry):
+    """The program file an installed program's DisplayIcon points at, or "" when it names none (or only its uninstaller)."""
+    v = entry.get("DisplayIcon", "").strip()
+    v = v[1:].split('"')[0] if v.startswith('"') else re.sub(r",-?\d+$", "", v)
+    return v if v.lower().endswith(".exe") and not re.search(r"unins", re.split(r"[\\/]", v)[-1].lower()) else ""
+
+
+def program_name(s):
+    return re.sub(r"[^A-Za-z0-9._-]", "-", s)[:48].lstrip("-._") or "program"
 
 
 def cmd_uninstall(a):
@@ -463,6 +479,85 @@ def cmd_desktop(a):
     else: print(f"to make double-click use it: winecask desktop --default {name}")
 
 
+def menu_path(name, prog):
+    return os.path.join(desktop_dir(), f"winecask-{name}--{prog}.desktop")
+
+
+def icon_dir():
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "icons", "hicolor")
+
+
+def icon_files(name, prog):
+    return glob.glob(f"{icon_dir()}/*/apps/winecask-{name}--{prog}.png")
+
+
+def host_exe(name, exe):
+    """Where a saved program's file is on the host: a C: path is looked up in the prefix, ignoring case like Windows does; None if it is not there."""
+    m = re.match(r"[Cc]:[\\/](.*)", exe)
+    if not m: return exe if os.path.isfile(exe) else None
+    cur = f"{private_home(name)}/.wine/drive_c"
+    for part in re.split(r"[\\/]+", m[1]):
+        try: hit = next((e for e in os.listdir(cur) if e.lower() == part.lower()), None)
+        except OSError: return None
+        if hit is None: return None
+        cur = f"{cur}/{hit}"
+    return cur if os.path.isfile(cur) else None
+
+
+def install_icon(name, prog, exe):
+    """Pulls the program's own icon out of its .exe (needs icoutils) into the user's icon theme; returns (icon name, why it is the generic "wine" one or "")."""
+    src = host_exe(name, exe)
+    if not src: return "wine", f"{exe} was not found on this computer or in the prefix"
+    if not (shutil.which("wrestool") and shutil.which("icotool")): return "wine", "wrestool and icotool are missing (install icoutils)"
+    with tempfile.TemporaryDirectory() as tmp:
+        run = lambda *c: subprocess.run(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode
+        run("wrestool", "-x", "-t", "14", "-o", tmp, src)
+        icos = sorted(glob.glob(f"{tmp}/*.ico"))
+        if not icos: return "wine", f"{os.path.basename(src)} has no icon wrestool can read"
+        if run("icotool", "-x", "-o", tmp, icos[0]): return "wine", "icotool could not convert its icon"
+        sized = [(int(m[1]), f) for f in glob.glob(f"{tmp}/*.png") if (m := re.search(r"_(\d+)x\d+x\d+\.png$", f)) and int(m[1]) <= 256]
+        if not sized: return "wine", "its icon has no size up to 256 pixels"
+        size, png = max(sized)
+        dest = f"{icon_dir()}/{size}x{size}/apps/winecask-{name}--{prog}.png"
+        os.makedirs(os.path.dirname(dest), exist_ok=True); shutil.copyfile(png, dest)
+    if shutil.which("gtk-update-icon-cache"): subprocess.run(["gtk-update-icon-cache", "-q", "-t", icon_dir()], check=False)
+    return f"winecask-{name}--{prog}", ""
+
+
+def program_desktop_text(name, prog, script, icon="wine"):
+    ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} launch {desktop_quote(name)} {desktop_quote(prog)}".replace("\\", "\\\\")
+    return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\nCategories=Game;\nStartupNotify=true\n"
+
+
+def drop_menu_entry(name, prog):
+    path = menu_path(name, prog)
+    for f in icon_files(name, prog): os.unlink(f)
+    if not os.path.exists(path): return None
+    os.unlink(path)
+    if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+    return path
+
+
+def cmd_menu(a):
+    o, a = parse_args(a, ("--remove", "--dry-run"))
+    if len(a) != 2: die("usage: winecask menu [--remove] [--dry-run] NAME PROGRAM   (application menu entry for a saved program, see 'winecask program')")
+    name = check_name(a[0]); cfg = load_conf(name)
+    if o.get("--remove"):
+        gone = drop_menu_entry(name, a[1])
+        if gone: print(f"removed {tilde(gone)}")
+        return
+    if a[1] not in cfg["programs"]: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
+    path, script = menu_path(name, a[1]), os.path.realpath(__file__)
+    if o.get("--dry-run"): print(f"# {path}\n{program_desktop_text(name, a[1], script)}", end=""); return
+    icon, why = install_icon(name, a[1], cfg["programs"][a[1]]["exe"])
+    text = program_desktop_text(name, a[1], script, icon)
+    os.makedirs(desktop_dir(), exist_ok=True)
+    write_atomic(path, text)
+    print(f"wrote {tilde(path)}")
+    if why: print(f"generic icon: {why}")
+    if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+
+
 def app_desktop_text(script):
     ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} gui".replace("\\", "\\\\")
     return (f"[Desktop Entry]\nType=Application\nName=winecask\nComment=Run Windows programs with Wine in a bubblewrap sandbox\nExec={ex}\nIcon=wine\n"
@@ -520,7 +615,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | remove PROG"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | remove PROG | import KEY"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)
@@ -533,6 +628,16 @@ def cmd_program(a):
         err = err or set_program(cfg, rest[0], rest[1], " ".join(rest[2:]))
     elif verb == "remove" and len(rest) == 1:
         err = None if cfg["programs"].pop(rest[0], None) else f"no program '{rest[0]}'"
+        if not err: drop_menu_entry(name, rest[0])
+    elif verb == "import" and len(rest) == 1:
+        title = dict(installed_programs(name)).get(rest[0])
+        if not title: die(f"no installed program with key '{rest[0]}' in {name} (winecask uninstall {name} lists them)")
+        exe = installed_exe(uninstall_entries(name)[rest[0]])
+        if not exe: die(f"'{title}' did not record which file starts it; use: winecask program {name} add PROG EXE")
+        prog = program_name(title)
+        if prog in cfg["programs"]: die(f"'{prog}' is already saved in {name}")
+        err = set_program(cfg, prog, "exe", exe)
+        if not err: print(prog)
     else: die(usage)
     if err: die(err)
     save_conf(name, cfg)
@@ -647,6 +752,9 @@ def cmd_remove(a):
     if len(a) != 1: die("usage: winecask remove [--yes] NAME   (reset, then forget the prefix and its settings)")
     name = check_name(a[0]); load_conf(name)
     if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name}?", o.get("--yes")): die("not deleted")
+    cfg = load_conf(name)
+    for prog in cfg["programs"]: drop_menu_entry(name, prog)
+    if os.path.exists(os.path.join(desktop_dir(), f"winecask-{name}.desktop")): cmd_desktop(["--remove", name])
     shutil.rmtree(prefix_root(name), ignore_errors=True)
     os.unlink(conf_path(name))
     print(f"removed {name}")

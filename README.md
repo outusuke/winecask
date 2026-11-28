@@ -55,6 +55,8 @@ Other commands: `env` (per-prefix variables), `program` and `launch` (saved prog
 sudo install -m755 winecask /usr/local/bin/
 ```
 
+A saved program can be added to the application menu with `winecask menu NAME PROGRAM` (`--remove` undoes it) or the grid button in the GUI; The entry uses the program's own icon when `wrestool` and `icotool` (the icoutils package) are installed, otherwise Wine's generic one. `winecask program NAME import KEY` saves a program that is installed in the prefix first (`winecask uninstall NAME` lists the keys). A saved program can have its own display (wayland, x11), sync, Windows version and WINEDEBUG: `winecask program NAME set PROGRAM display x11` (`default` follows the prefix again).
+
 Or for your user only: `./winecask self-install` copies it to `~/.local/bin` and adds winecask to the application menu (`--remove` undoes it).
 
 Needs Python 3.8+, `bubblewrap` and a Wine; `winetricks` is optional.
