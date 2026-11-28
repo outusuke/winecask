@@ -1758,23 +1758,40 @@ SAVED_KINDS = {"new": ("New file", "document-new-symbolic"), "replaces": ("Repla
                "deleted": ("Deleted by the program, stays in the folder", "user-trash-symbolic")}
 
 
+def saved_groups(found, now=None):
+    """[(title, detail, kind, path)] for the Review list: everything inside a subfolder is one entry, so thousands of files stay a short list."""
+    now = now or time.time(); out = []
+    for x in found:
+        tops = {}
+        for item in overlay_files(x): tops.setdefault(item[0].split("/", 1)[0], []).append(item)
+        where = [tilde(x["folder"])] if len(found) > 1 else []
+        for top, items in tops.items():
+            path = f"{x['dir']}/upper/{top}"
+            if len(items) == 1 and items[0][0] == top:
+                _, kind, size, mtime = items[0]
+                parts = [SAVED_KINDS[kind][0]] + ([fmt_size(size)] if kind != "deleted" else []) + [f"{fmt_age(max(0, int(now - mtime)))} ago"] + where
+                out.append((top, " · ".join(parts), kind, path)); continue
+            kinds = [i[1] for i in items]; saved = [i for i in items if i[1] != "deleted"]
+            kind = "replaces" if "replaces" in kinds else "new" if "new" in kinds else "deleted"
+            parts = ([plural(len(saved), "file"), fmt_size(sum(i[2] for i in saved))] if saved else []) + ([f"replaces {plural(kinds.count('replaces'), 'file')}"] if "replaces" in kinds else [])
+            parts += ([f"{kinds.count('deleted')} deleted"] if "deleted" in kinds else []) + [f"newest {fmt_age(max(0, int(now - max(i[3] for i in items))))} ago"] + where
+            out.append((top + "/", " · ".join(parts), kind, path))
+    return out
+
+
 def saved_files_rows(found, limit=200, now=None):
     """[(name, detail, kind)] for the list in the Review window."""
-    now = now or time.time(); rows = []
-    for x in found:
-        for rel, kind, size, mtime in overlay_files(x):
-            detail = [SAVED_KINDS[kind][0]] + ([fmt_size(size)] if kind != "deleted" else []) + [f"{fmt_age(max(0, int(now - mtime)))} ago"] + ([tilde(x["folder"])] if len(found) > 1 else [])
-            rows.append((rel, " · ".join(detail), kind))
+    rows = [g[:3] for g in saved_groups(found, now)]
     return rows[:limit] + ([(f"and {len(rows) - limit} more", "", None)] if len(rows) > limit else [])
 
 
 def saved_file_paths(found, limit=200):
     """Where each row of saved_files_rows is kept on this computer, in the same order."""
-    return [f"{x['dir']}/upper/{rel}" for x in found for rel, *_ in overlay_files(x)][:limit]
+    return [g[3] for g in saved_groups(found)][:limit]
 
 
-def saved_files_body(found, rows):
-    replaces = sum(1 for r in rows if r[2] == "replaces")
+def saved_files_body(found):
+    replaces = sum(1 for x in found for i in overlay_files(x) if i[1] == "replaces")
     text = ("Programs started in their own folder saved these files in the prefix; the original folders are unchanged. "
             + (f"Copy replaces {plural(replaces, 'file')} already in the folder; they are kept for {UNDO_MINUTES} minutes so you can undo." if replaces else f"Copy adds them to the folder; you can undo it for {UNDO_MINUTES} minutes.")
             + (" Files the program deleted stay in the folder." if any(x["gone"] for x in found) else ""))
@@ -2352,10 +2369,10 @@ def gui_load():
                 r = Adw.ActionRow(title=title, subtitle=sub, use_markup=False)
                 if kind: r.add_prefix(Gtk.Image(icon_name=SAVED_KINDS[kind][1]))
                 if kind in ("new", "replaces"):
-                    b = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Open this file", css_classes=["flat"])
+                    b = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Open this folder" if title.endswith("/") else "Open this file", css_classes=["flat"])
                     b.connect("clicked", lambda _b, p=paths[i]: self.open_path(p)); r.add_suffix(b)
                 lst.append(r)
-            d = Adw.AlertDialog(heading=f"Files saved by programs in {n}", body=saved_files_body(found, rows))
+            d = Adw.AlertDialog(heading=f"Files saved by programs in {n}", body=saved_files_body(found))
             d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
             d.add_response("close", "Close"); d.add_response("show", "Show files"); d.add_response("clear", "Discard"); d.add_response("recover", "Copy to folder" if len(found) == 1 else "Copy to folders")
             d.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE); d.set_response_appearance("recover", Adw.ResponseAppearance.SUGGESTED)
