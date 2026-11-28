@@ -49,13 +49,15 @@ def gui_load():
         def __init__(self, app):
             super().__init__(application=app, title="winecask", default_width=980, default_height=720)
             self.cur, self.loading, self.busy, self.rows = None, False, 0, {}
+            self.runs, self.run_rows, self.prefix_rows = [], {}, {}
             self.last_run = {"dir": False, "net": False, "env": ""}
             self.toasts = Adw.ToastOverlay()
             self.plist = Gtk.ListBox(css_classes=["navigation-sidebar"]); self.plist.connect("row-selected", self.on_select)
             add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="New prefix"); add.connect("clicked", self.on_new)
             self.spinner = Gtk.Spinner()
-            menu = Gio.Menu(); menu.append("About winecask", "win.about")
+            menu = Gio.Menu(); menu.append("Check this computer", "win.doctor"); menu.append("About winecask", "win.about")
             bar = Adw.HeaderBar(); bar.pack_start(add); bar.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu")); bar.pack_end(self.spinner)
+            doctor = Gio.SimpleAction.new("doctor", None); doctor.connect("activate", lambda *_: self.job("doctor")); self.add_action(doctor)
             about = Gio.SimpleAction.new("about", None); about.connect("activate", lambda *_: self.about_dialog().present(self)); self.add_action(about)
             side = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=self.plist, vexpand=True)); side.add_top_bar(bar)
             self.log_view = Gtk.TextView(editable=False, monospace=True, cursor_visible=False, top_margin=6, left_margin=8)
@@ -66,12 +68,17 @@ def gui_load():
             self.stack.add_named(self.build_page(), "page")
             self.stack.add_named(Adw.StatusPage(title="No prefixes yet", description="Press + to make one", icon_name="applications-games-symbolic"), "empty")
             self.switcher = Adw.ViewSwitcher(stack=self.views, policy=Adw.ViewSwitcherPolicy.WIDE)
-            body = Adw.ToolbarView(content=self.stack); body.add_top_bar(Adw.HeaderBar(title_widget=self.switcher)); body.add_bottom_bar(self.expander)
+            self.stop_label = Adw.ButtonContent(icon_name="process-stop-symbolic", label="Stop all")
+            self.stop_all = Gtk.Button(child=self.stop_label, visible=False, css_classes=["destructive-action"], tooltip_text="Stop every running program")
+            self.stop_all.connect("clicked", lambda _b: self.stop_all_dialog())
+            top = Adw.HeaderBar(title_widget=self.switcher); top.pack_end(self.stop_all)
+            body = Adw.ToolbarView(content=self.stack); body.add_top_bar(top); body.add_bottom_bar(self.expander)
             self.content_page = Adw.NavigationPage.new(body, "winecask")
             split = Adw.NavigationSplitView(sidebar=Adw.NavigationPage.new(side, "Prefixes"), content=self.content_page)
             self.toasts.set_child(split); self.set_content(self.toasts)
             drop = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY); drop.connect("drop", self.on_drop); self.add_controller(drop)
-            self.refresh()
+            self.refresh(); self.poll()
+            GLib.timeout_add_seconds(2, self.poll)
 
         # ---- page
         def action_row(self, group, title, subtitle, label, fn):
@@ -92,6 +99,7 @@ def gui_load():
                                           (sets, "settings", "Settings", "emblem-system-symbolic"), (box, "sandbox", "Sandbox", "security-high-symbolic")):
                 self.views.add_titled_with_icon(pg, name, title, icon)
 
+            self.run_group = self.group(progs, "Running", "Programs running in this prefix now"); self.run_group.set_visible(False)
             g = self.group(progs, "Run")
             self.info = Adw.ActionRow(title="Prefix"); g.add(self.info)
             self.action_row(g, "Run a program", "Controllers on; options in the next step. You can also drop a file on this window", "Choose…", lambda: self.pick("Run a program", self.run_dialog))
@@ -151,14 +159,18 @@ def gui_load():
         def refresh(self, select=None):
             names = gui_prefixes(); keep = select or self.cur
             while (r := self.plist.get_row_at_index(0)) is not None: self.plist.remove(r)
+            self.prefix_rows = {}
             for n in names:
-                ready = os.path.isdir(private_home(n) + "/.wine")
-                self.plist.append(Adw.ActionRow(title=n, subtitle="ready" if ready else "prefix not made yet", name=n))
+                self.prefix_rows[n] = Adw.ActionRow(title=n, subtitle=self.prefix_subtitle(n), name=n); self.plist.append(self.prefix_rows[n])
             self.switcher.set_visible(bool(names))
             if not names: self.cur = None; self.stack.set_visible_child_name("empty"); return
             self.stack.set_visible_child_name("page")
             i = names.index(keep) if keep in names else 0
             self.plist.select_row(self.plist.get_row_at_index(i))
+
+        def prefix_subtitle(self, n):
+            k = sum(1 for r in self.runs if r["name"] == n)
+            return ("ready" if os.path.isdir(private_home(n) + "/.wine") else "prefix not made yet") + (f", {k} running" if k else "")
 
         def on_select(self, _lb, row):
             if row is None: return
@@ -170,7 +182,7 @@ def gui_load():
                 self.sync.set_selected(SYNC_MODES.index(cfg["sync"]))
                 self.winver.set_selected(WINVERS.index(cfg["winver"]) + 1 if cfg["winver"] else 0)
                 for k, r in self.texts.items(): r.set_text(cfg[k])
-                self.fill_env(cfg); self.fill_programs(cfg); self.fill_folders(cfg); self.mark_deps()
+                self.fill_env(cfg); self.fill_programs(cfg); self.fill_folders(cfg); self.mark_deps(); self.fill_running()
                 self.menu.set_active(os.path.exists(os.path.join(desktop_dir(), f"winecask-{self.cur}.desktop")))
                 self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {cfg['runner'] or '(PATH)'}")
             finally: self.loading = False
@@ -297,6 +309,40 @@ def gui_load():
             for verb, (button, tick) in self.dep_rows.items():
                 tick.set_visible(verb in have); button.set_label("Reinstall" if verb in have else "Install")
 
+        # ---- running programs
+        def poll(self):
+            self.show_runs(find_runs()); return True
+
+        def run_sub(self, r): return f"running {fmt_age(r['age'])}, pid {r['pid']}"
+
+        def show_runs(self, runs):
+            changed = [(r["pid"], r["name"]) for r in runs] != [(r["pid"], r["name"]) for r in self.runs]
+            self.runs = runs
+            self.stop_all.set_visible(bool(runs)); self.stop_label.set_label(f"Stop all ({len(runs)})")
+            for n, row in self.prefix_rows.items(): row.set_subtitle(self.prefix_subtitle(n))
+            if changed: self.fill_running()
+            for r in runs:
+                if r["pid"] in self.run_rows: self.run_rows[r["pid"]].set_subtitle(self.run_sub(r))
+
+        def fill_running(self):
+            for r in self.run_rows.values(): self.run_group.remove(r)
+            self.run_rows = {}
+            for r in (x for x in self.runs if x["name"] == self.cur):
+                row = Adw.ActionRow(title=r["label"], subtitle=self.run_sub(r), use_markup=False)
+                b = Gtk.Button(label="Stop", valign=Gtk.Align.CENTER, css_classes=["destructive-action"]); b.connect("clicked", lambda _b, p=r["pid"]: self.do_stop("--pid", str(p)))
+                row.add_suffix(b); self.run_group.add(row); self.run_rows[r["pid"]] = row
+            self.run_group.set_visible(bool(self.run_rows))
+
+        def do_stop(self, *args): self.job("stop", *args, then=self.poll)
+
+        def stop_all_dialog(self):
+            runs = list(self.runs)
+            if not runs: return
+            lines = [f"{r['label']} ({r['name']})" for r in runs[:8]] + ([f"and {len(runs) - 8} more"] if len(runs) > 8 else [])
+            d = Adw.AlertDialog(heading=f"Stop {len(runs)} program{'s' if len(runs) != 1 else ''}?", body="\n".join(lines) + "\n\nThey are asked to quit, then killed. Unsaved work is lost.")
+            d.add_response("cancel", "Cancel"); d.add_response("stop", "Stop all"); d.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE); d.set_close_response("cancel")
+            d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "stop" and self.do_stop("--all"))
+
         def on_tricks(self, row):
             verbs = row.get_text().split()
             if verbs and self.cur: self.job("tricks", self.cur, *verbs, then=self.mark_deps)
@@ -413,6 +459,7 @@ def gui_load():
                 self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
                 if ok and rc == 0: ok()
                 if then: then()
+                self.poll()
             def line(stream, res):
                 try: text, _n = stream.read_line_finish_utf8(res)
                 except GLib.Error: text = None

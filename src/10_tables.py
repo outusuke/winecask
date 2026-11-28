@@ -94,6 +94,7 @@ SETTINGS_HELP = {
 # Fonts: what "copy host fonts" copies into a prefix, and where it looks.
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
 FONT_EXTS = (".ttf", ".otf", ".ttc")
+VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d")
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts", f"{HOME}/.local/share/fonts", f"{HOME}/.fonts")
 
 # What the doctor compares against.

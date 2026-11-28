@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Tests for winecask. They never start Wine. The "Live" tests make a real bubblewrap sandbox and skip themselves where that is not possible (or as root).
-import importlib.machinery, importlib.util, io, os, re, shutil, struct, subprocess, tarfile, tempfile, unittest
+import importlib.machinery, importlib.util, io, os, re, shutil, signal, struct, subprocess, tarfile, tempfile, time, unittest
 from contextlib import redirect_stderr, redirect_stdout
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -578,6 +578,117 @@ class Commands(unittest.TestCase):
         self.assertTrue(all(len(r) == 2 and r[0] in ("OK", "WARN", "NOTE", "FAIL") for r in rows))
 
 
+def fake_proc(root, procs):
+    """A /proc with {pid: (argv, parent pid, state)}; process N started N seconds after boot and the machine has been up 1000 s."""
+    os.makedirs(root)
+    with open(f"{root}/uptime", "w") as f: f.write("1000.00 0.00\n")
+    for pid, (argv, ppid, state) in procs.items():
+        os.makedirs(f"{root}/{pid}")
+        with open(f"{root}/{pid}/cmdline", "wb") as f: f.write(b"".join(a.encode() + b"\0" for a in argv))
+        with open(f"{root}/{pid}/stat", "w") as f: f.write(f"{pid} (a ) b) " + " ".join([state, str(ppid)] + ["0"] * 17 + [str(pid * os.sysconf("SC_CLK_TCK"))]) + "\n")
+
+
+def fake_bin(folder, **scripts):
+    os.makedirs(folder, exist_ok=True)
+    for n, body in scripts.items():
+        with open(f"{folder}/{n}", "w") as f: f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(f"{folder}/{n}", 0o755)
+    return folder
+
+
+class Procs(unittest.TestCase):
+    def argv(self, name, profile, command, **kw):
+        return S.sandbox(name, S.default_conf(), profile, command, host=fake_host(), wine="/w/bin/wine", **kw)[0]
+
+    def test_labels(self):
+        W = "/w/bin/wine"
+        for cmd, label in (([W, "/g/Chess.exe", "-x"], "Chess.exe"), ([W, "winecfg"], "winecfg"), ([W, "msiexec", "/i", "/g/Setup.msi"], "Setup.msi"),
+                           ([W, "start", "/unix", "/g/a.lnk"], "a.lnk"), ([W], "wine"), (["/usr/bin/winetricks", "vcrun2022", "corefonts", "dotnet48"], "winetricks vcrun2022 corefonts"), ([S.SH], "shell")):
+            self.assertEqual(S.run_label(cmd), label, cmd)
+        for kw in ({"wait": True}, {"wait": False}, {"wait": True, "pre": "touch x"}, {"wait": False, "pre": "touch x"}):
+            n, cmd = S.parse_run(self.argv("pz", "run", [W, "/g/Chess.exe"], **kw))
+            self.assertEqual((n, S.run_label(cmd)), ("pz", "Chess.exe"), kw)
+
+    def test_parse_run_ignores_other_commands(self):
+        for argv in ([], ["bwrap"], ["bash", "-c", "x"], ["bwrap", "--unshare-all", "--bind", "/x", "/y", "--chdir", "/", "--", "wine"],
+                     ["bwrap", "--unshare-all", "--bind", f"{S.prefix_root('pz')}/home", "/h"]):
+            self.assertIsNone(S.parse_run(argv), argv)
+
+    def test_find_runs_lists_each_sandbox_once_oldest_first(self):
+        a, b = self.argv("pz", "run", ["/w/bin/wine", "/g/Chess.exe"], wait=True), self.argv("py", "install", ["/w/bin/wine", "msiexec", "/i", "/g/Setup.msi"], wait=True)
+        root = f"{TMP}/fakeproc1"
+        fake_proc(root, {20: (b, 1, "S"), 10: (a, 1, "S"), 11: (a, 10, "S"), 12: (["/w/bin/wineserver"], 11, "S"), 30: (["bash"], 1, "S"), 40: (a, 1, "Z")})
+        self.assertEqual([(r["pid"], r["name"], r["label"], r["age"]) for r in S.find_runs(root)], [(10, "pz", "Chess.exe", 990), (20, "py", "Setup.msi", 980)])
+        self.assertEqual(sorted(S.descendants(10, root)), [11, 12]); self.assertEqual(S.find_runs(f"{TMP}/no-such-proc"), [])
+
+    def test_stop_asks_then_kills_only_what_stays(self):
+        a = self.argv("pz", "run", ["/w/bin/wine", "/g/Chess.exe"], wait=True)
+        sent, real = [], S.signal_pid
+        try:
+            S.signal_pid = lambda pid, sig: sent.append((pid, sig))
+            root = f"{TMP}/fakeproc2"; fake_proc(root, {10: (a, 1, "S"), 11: (a, 10, "S"), 12: (["wineserver"], 11, "S")})
+            S.stop_runs(S.find_runs(root), grace=0.2, proc=root)                      # nothing leaves: killed at the end
+            self.assertEqual(sorted(sent), [(10, signal.SIGKILL), (11, signal.SIGTERM), (12, signal.SIGTERM)])
+            sent.clear(); shutil.rmtree(root); fake_proc(root, {10: (a, 1, "S"), 11: (a, 10, "S")})
+            def term(pid, sig):
+                sent.append((pid, sig))
+                if sig == signal.SIGTERM: shutil.rmtree(f"{root}/10")
+            S.signal_pid = term
+            S.stop_runs(S.find_runs(root), grace=5, proc=root)                        # it quits when asked: no kill
+            self.assertEqual(sent, [(11, signal.SIGTERM)])
+        finally: S.signal_pid = real
+
+    def test_ps_and_stop_commands(self):
+        runs = [{"pid": 10, "name": "pz", "label": "Chess.exe", "age": 75}, {"pid": 20, "name": "py", "label": "Setup.msi", "age": 5}]
+        stopped, real = [], (S.find_runs, S.stop_runs)
+        try:
+            S.find_runs = lambda proc="/proc": list(runs); S.stop_runs = lambda rs, **k: stopped.append([r["pid"] for r in rs])
+            code, out, _ = quiet(S.cmd_ps, []); self.assertEqual(code, 0); self.assertIn("Chess.exe", out); self.assertIn("1 min", out); self.assertIn("Setup.msi", out)
+            out = quiet(S.cmd_ps, ["py"])[1]; self.assertIn("Setup.msi", out); self.assertNotIn("Chess.exe", out)
+            self.assertEqual(quiet(S.cmd_stop, ["pz"])[1], "stopped pz: Chess.exe\n"); self.assertEqual(stopped, [[10]])
+            quiet(S.cmd_stop, ["--all"]); quiet(S.cmd_stop, ["--pid", "20"]); self.assertEqual(stopped, [[10], [10, 20], [20]])
+            code, out, _ = quiet(S.cmd_stop, ["nope"]); self.assertEqual((code, out), (0, "nothing to stop\n")); self.assertEqual(len(stopped), 3)
+            for bad in ([], ["--all", "pz"], ["--pid", "x"], ["--pid", "1", "pz"], ["a", "b"]): self.assertEqual(quiet(S.cmd_stop, bad)[0], 1, bad)
+            self.assertEqual(quiet(S.cmd_ps, ["a", "b"])[0], 1)
+            S.find_runs = lambda proc="/proc": []; self.assertEqual(quiet(S.cmd_ps, [])[1], "nothing is running\n")
+        finally: S.find_runs, S.stop_runs = real
+
+
+class Doctor(unittest.TestCase):
+    def setUp(self): self.saved = (os.environ["PATH"], S.VULKAN_ICD_DIRS, S.FONT_DIRS)
+    def tearDown(self): os.environ["PATH"], S.VULKAN_ICD_DIRS, S.FONT_DIRS = self.saved
+
+    def test_parse_vulkaninfo(self):
+        text = "Devices:\n========\nGPU0:\n\tapiVersion = 1.3.274\n\tdeviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU\n\tdeviceName = Intel(R) UHD Graphics 630 (CFL GT2)\nGPU1:\n\tdeviceType = PHYSICAL_DEVICE_TYPE_CPU\n\tdeviceName = llvmpipe (LLVM 18.1.8, 256 bits)\n"
+        self.assertEqual(S.parse_vulkaninfo(text), [("Intel(R) UHD Graphics 630 (CFL GT2)", False), ("llvmpipe (LLVM 18.1.8, 256 bits)", True)]); self.assertEqual(S.parse_vulkaninfo("ERROR: no ICD"), [])
+
+    def test_vulkan(self):
+        gpu = lambda kind, name: f'echo "GPU0:"; echo "  deviceType = {kind}"; echo "  deviceName = {name}"'
+        os.environ["PATH"] = fake_bin(f"{TMP}/vk1", vulkaninfo=gpu("PHYSICAL_DEVICE_TYPE_DISCRETE_GPU", "AMD Radeon RX 6600"))
+        self.assertEqual(S.vulkan_row(), ("OK", "Vulkan GPU: AMD Radeon RX 6600"))
+        os.environ["PATH"] = fake_bin(f"{TMP}/vk2", vulkaninfo=gpu("PHYSICAL_DEVICE_TYPE_CPU", "llvmpipe (LLVM 18)"))
+        st, text = S.vulkan_row(); self.assertEqual(st, "WARN"); self.assertIn("software renderer", text)
+        os.environ["PATH"] = fake_bin(f"{TMP}/vk3", vulkaninfo="echo ERROR: no ICD; exit 1")
+        st, text = S.vulkan_row(); self.assertEqual(st, "WARN"); self.assertIn("no Vulkan device", text)
+        os.environ["PATH"] = fake_bin(f"{TMP}/vk4", true="")
+        S.VULKAN_ICD_DIRS = (f"{TMP}/icd",); self.assertEqual(S.vulkan_row()[0], "WARN")
+        os.makedirs(f"{TMP}/icd"); open(f"{TMP}/icd/intel_icd.x86_64.json", "w").close()
+        st, text = S.vulkan_row(); self.assertEqual(st, "NOTE"); self.assertIn("intel_icd.x86_64.json", text)
+
+    def test_fonts(self):
+        d = f"{TMP}/hostfonts"; os.makedirs(d); S.FONT_DIRS = (d,)
+        for n in ("DejaVuSans.ttf", "LiberationSans-Regular.ttf"): open(f"{d}/{n}", "w").close()
+        st, text = S.fonts_row(); self.assertEqual(st, "WARN"); self.assertIn("Noto Sans Symbols", text); self.assertNotIn("no DejaVu", text)
+        open(f"{d}/NotoSansSymbols2-Regular.ttf", "w").close(); self.assertEqual(S.fonts_row()[0], "OK")
+
+    def test_winetricks(self):
+        os.environ["PATH"] = fake_bin(f"{TMP}/wt0", true=""); self.assertEqual([r[0] for r in S.winetricks_rows()], ["NOTE"])
+        os.environ["PATH"] = fake_bin(f"{TMP}/wt1", winetricks="")
+        rows = S.winetricks_rows(); self.assertEqual([r[0] for r in rows], ["OK", "WARN", "NOTE"]); self.assertIn("cabextract, unzip, curl or wget", rows[1][1]); self.assertIn("zenity", rows[2][1])
+        os.environ["PATH"] = fake_bin(f"{TMP}/wt2", winetricks="", cabextract="", unzip="", wget="", kdialog="")
+        self.assertEqual(S.winetricks_rows(), [("OK", "winetricks found")])
+
+
 def can_sandbox():
     b = S.bwrap_features()[0]
     return bool(b) and os.geteuid() != 0 and S.sandbox_selftest(b)[0]
@@ -652,6 +763,36 @@ class Live(unittest.TestCase):
         if not S.bwrap_features()[2]: self.skipTest("bubblewrap < 0.8")
         r = self.sh("unshare -U true 2>&1; echo rc=$?")
         self.assertNotIn("rc=0", r.stdout)
+
+    def running(self, command, **kw):
+        """Start a sandbox and wait until find_runs sees it -> (process, its run, filter file)."""
+        host = S.host_info(environ={})
+        argv, _ = S.sandbox(self.name, self.cfg, "run", command, host=host, wait=False, environ={}, **kw)
+        f = S.seccomp_file(S.seccomp_program(host["machine"], self.cfg["allow_syscall"], self.cfg["compat32"]))
+        argv[argv.index("--seccomp") + 1] = str(f.fileno())
+        p = subprocess.Popen(argv, pass_fds=[f.fileno()])
+        for _ in range(100):
+            runs = [r for r in S.find_runs() if r["pid"] == p.pid]
+            if runs and any(c and not S.parse_run(c) for c in map(S.proc_cmdline, S.descendants(p.pid))): return p, runs[0], f      # the program itself has started
+            time.sleep(0.1)
+        p.kill(); self.fail("find_runs never saw the sandbox")
+
+    def test_ps_sees_a_sandbox_and_stop_ends_it(self):
+        p, run, f = self.running(["sleep", "60"])
+        try:
+            self.assertEqual((run["name"], run["label"]), (self.name, "sleep 60")); self.assertEqual([r["pid"] for r in S.find_runs() if r["name"] == self.name], [p.pid])
+            t = time.monotonic(); S.stop_runs([run]); p.wait(timeout=10)
+            self.assertLess(time.monotonic() - t, 3.5)                               # it quit when asked, nothing waited for the grace period
+            self.assertEqual([r for r in S.find_runs() if r["name"] == self.name], [])
+        finally: p.kill(); p.wait(); f.close()
+
+    def test_stop_kills_a_program_that_ignores_the_request(self):
+        p, run, f = self.running([S.SH, "-c", 'trap "" TERM; while :; do sleep 1; done'])
+        try:
+            time.sleep(0.5)                                                          # let the shell set its trap
+            S.stop_runs([run], grace=0.5); p.wait(timeout=10)
+            self.assertEqual([r for r in S.find_runs() if r["name"] == self.name], [])
+        finally: p.kill(); p.wait(); f.close()
 
     def test_i386_allowed_unless_switched_off(self):
         # int 0x80 getpid from 64-bit code reaches the i386 table: with compat32 it is answered, without it the filter refuses
@@ -923,6 +1064,23 @@ class Gui(unittest.TestCase):
         self.assertTrue(w.dep_rows["corefonts"][1].get_visible()); self.assertEqual(w.dep_rows["corefonts"][0].get_label(), "Reinstall")
         self.assertFalse(w.dep_rows["dotnet48"][1].get_visible()); self.assertEqual(w.dep_rows["dotnet48"][0].get_label(), "Install")
         os.unlink(f"{S.private_home('gui1')}/.wine/winetricks.log"); w.mark_deps(); self.assertFalse(w.dep_rows["corefonts"][1].get_visible())
+
+    def test_12_running_programs(self):
+        w = self.win; self.select("gui1")
+        runs = [{"pid": 4242, "name": "gui1", "label": "chess.exe", "age": 75}, {"pid": 4243, "name": "gui9", "label": "setup.exe", "age": 5}]
+        self.assertFalse(w.stop_all.get_visible()); self.assertFalse(w.run_group.get_visible())
+        w.show_runs(runs)
+        self.assertTrue(w.stop_all.get_visible()); self.assertEqual(w.stop_label.get_label(), "Stop all (2)")
+        self.assertEqual(list(w.run_rows), [4242]); self.assertTrue(w.run_group.get_visible()); self.assertEqual(w.run_rows[4242].get_title(), "chess.exe"); self.assertIn("1 min", w.run_rows[4242].get_subtitle())
+        self.assertEqual(w.prefix_rows["gui1"].get_subtitle().split(", ")[-1], "1 running")
+        runs[0]["age"] = 130; w.show_runs(runs); self.assertIn("2 min", w.run_rows[4242].get_subtitle())
+        self.select("gui1"); self.assertEqual(list(w.run_rows), [4242])
+        calls = []; real = w.job; w.job = lambda *a, **k: calls.append(a)
+        try: w.do_stop("--all"); w.do_stop("--pid", "4242")
+        finally: w.job = real
+        self.assertEqual(calls, [("stop", "--all"), ("stop", "--pid", "4242")])
+        w.show_runs([]); self.assertFalse(w.stop_all.get_visible()); self.assertFalse(w.run_group.get_visible()); self.assertEqual(w.run_rows, {}); self.assertNotIn("running", w.prefix_rows["gui1"].get_subtitle())
+        self.assertIsNotNone(w.lookup_action("doctor"))
 
 
 def iter_rows(lb):

@@ -257,16 +257,6 @@ def cmd_program(a):
     save_conf(name, cfg)
 
 
-def host_fonts(query):
-    """Font files on this computer: the file itself, or those whose name starts with a family such as DejaVu."""
-    if os.path.isfile(query): return [query] if query.lower().endswith(FONT_EXTS) else []
-    key, out = re.sub(r"[^a-z0-9]", "", query.lower()), []
-    for d in FONT_DIRS:
-        for root, _, files in os.walk(d, followlinks=True):
-            out += [os.path.join(root, n) for n in sorted(files) if n.lower().endswith(FONT_EXTS) and re.sub(r"[^a-z0-9]", "", n.lower()).startswith(key)]
-    return out
-
-
 def cmd_fonts(a):
     if not a: die("usage: winecask fonts NAME [FILE|FAMILY...]   (copies font files, or every font of a family such as DejaVu, into the prefix; no argument lists them)")
     name = check_name(a[0]); load_conf(name)
@@ -283,6 +273,28 @@ def cmd_fonts(a):
         for src in found: shutil.copyfile(src, f"{dest}/{os.path.basename(src)}"); n += 1
     print(f"copied {n} font file(s) into the prefix")
     if not n: sys.exit(1)
+
+
+def cmd_ps(a):
+    if len(a) > 1: die("usage: winecask ps [NAME]   (the programs running in winecask sandboxes now)")
+    name = check_name(a[0]) if a else None
+    runs = [r for r in find_runs() if name in (None, r["name"])]
+    if not runs: print("nothing is running"); return
+    print(f"{'PREFIX':<20} {'PID':<8} {'RUNNING':<10} PROGRAM")
+    for r in runs: print(f"{r['name']:<20} {r['pid']:<8} {fmt_age(r['age']):<10} {r['label']}")
+
+
+def cmd_stop(a):
+    usage = "usage: winecask stop NAME | --all | --pid PID   (asks the programs to quit, then kills what is left; unsaved work is lost)"
+    o, a = parse_args(a, ("--all",), ("--pid",))
+    try: pid = int(o["--pid"]) if "--pid" in o else None
+    except ValueError: die(usage)
+    if bool(o.get("--all")) + (pid is not None) + len(a) != 1: die(usage)
+    name = check_name(a[0]) if a else None
+    runs = [r for r in find_runs() if o.get("--all") or r["name"] == name or r["pid"] == pid]
+    if not runs: print("nothing to stop"); return
+    stop_runs(runs)
+    for r in runs: print(f"stopped {r['name']}: {r['label']}")
 
 
 def cmd_set(a):

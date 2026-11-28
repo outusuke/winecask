@@ -84,3 +84,13 @@ def host_info(environ=None, xauth_dest=None):
     h["machine_id_files"] = [p for p in ("/etc/machine-id", "/var/lib/dbus/machine-id") if os.path.isfile(p) and not os.path.islink(p)]
     h["disable_userns"] = bwrap_features()[2]
     return h
+
+
+def host_fonts(query):
+    """Font files on this computer: the file itself, or those whose name starts with a family such as DejaVu."""
+    if os.path.isfile(query): return [query] if query.lower().endswith(FONT_EXTS) else []
+    key, out = re.sub(r"[^a-z0-9]", "", query.lower()), []
+    for d in FONT_DIRS:
+        for root, _, files in os.walk(d, followlinks=True):
+            out += [os.path.join(root, n) for n in sorted(files) if n.lower().endswith(FONT_EXTS) and re.sub(r"[^a-z0-9]", "", n.lower()).startswith(key)]
+    return out

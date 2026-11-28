@@ -26,11 +26,11 @@ winecask gui
 
 `winecask set NAME KEY VALUE` writes `~/.config/winecask/NAME.conf`. Keys: `runner`, `net`, `gpu`, `sound`, `display`, `hidraw`, `usb`, `compat32`, `dxvk`, `vkd3d`, `sync`, `winedebug`, `winver`, `workdir`, `pre_launch`, `dll_overrides`, `share`, `share_ro`, `allow_syscall`, `setenv`. List keys take `-value` to remove.
 
-Other commands: `env` (per-prefix variables), `program` and `launch` (saved programs), `fonts` (copy host fonts into the prefix; many apps ignore system fonts), `runner add` (unpack a Wine build), `desktop` (open .exe/.msi with a prefix), `doctor` (check bubblewrap, ntsync, GPU, sound, display).
+Other commands: `env` (per-prefix variables), `program` and `launch` (saved programs), `fonts` (copy host fonts into the prefix; many apps ignore system fonts), `runner add` (unpack a Wine build), `desktop` (open .exe/.msi with a prefix), `ps` (what is running, in which prefix, for how long), `stop NAME|--all|--pid PID` (ask the programs to quit, kill what stays), `doctor` (check bubblewrap, ntsync, GPU, Vulkan, sound, display, fonts, winetricks).
 
 ## GUI
 
-`winecask gui` needs GTK 4 and libadwaita 1.5 (Fedora: `sudo dnf install python3-gobject gtk4 libadwaita`). Per prefix: run and install programs (or drop a file on the window), winetricks dependencies, fonts, settings, shared folders and sandbox switches.
+`winecask gui` needs GTK 4 and libadwaita 1.5 (Fedora: `sudo dnf install python3-gobject gtk4 libadwaita`). Per prefix: run and install programs (or drop a file on the window), winetricks dependencies, fonts, settings, shared folders and sandbox switches. Running programs are listed per prefix with a Stop button, and Stop all in the header ends everything. The menu's "Check this computer" runs `doctor`.
 
 ## Install
 

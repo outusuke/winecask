@@ -14,6 +14,45 @@ def sandbox_selftest(bwrap):
     return r.returncode == 0, r.stderr.strip()
 
 
+def parse_vulkaninfo(text):
+    """[(device name, is a software renderer)] from 'vulkaninfo --summary'."""
+    gpus, cur = [], None
+    for line in text.splitlines():
+        if re.fullmatch(r"\s*GPU\d+:?\s*", line): cur = {}; gpus.append(cur)
+        elif cur is not None and "=" in line: k, _, v = line.partition("="); cur[k.strip()] = v.strip()
+    return [(g.get("deviceName", "?"), g.get("deviceType") == "PHYSICAL_DEVICE_TYPE_CPU" or "llvmpipe" in g.get("deviceName", "").lower()) for g in gpus]
+
+
+def vulkan_row():
+    vi = shutil.which("vulkaninfo")
+    if not vi:
+        icds = sorted(os.path.basename(p) for d in VULKAN_ICD_DIRS for p in glob.glob(f"{d}/*.json"))
+        if icds: return "NOTE", f"Vulkan driver files: {', '.join(icds)}; install vulkan-tools (vulkaninfo) to see whether a real GPU is behind them"
+        return "WARN", "no Vulkan driver found: DXVK and VKD3D-Proton won't work (OpenGL games are fine)"
+    try: out = subprocess.run([vi, "--summary"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError): return "NOTE", "vulkaninfo did not run: try 'vulkaninfo --summary' yourself"
+    devs = parse_vulkaninfo(out)
+    real = [n for n, soft in devs if not soft]
+    if real: return "OK", "Vulkan GPU: " + ", ".join(real)
+    if devs: return "WARN", f"Vulkan has only a software renderer ({devs[0][0]}): too slow for DXVK and VKD3D-Proton; leave them off and use OpenGL"
+    return "WARN", "vulkaninfo finds no Vulkan device: DXVK and VKD3D-Proton won't work (OpenGL games are fine)"
+
+
+def fonts_row():
+    missing = [f for f in FONT_FAMILIES if not host_fonts(f)]
+    if not missing: return "OK", f"fonts for 'winecask fonts': {', '.join(FONT_FAMILIES)}"
+    return "WARN", f"no {', '.join(missing)} fonts on this computer: 'winecask fonts' can't copy them, and programs that ignore system fonts show missing letters (Fedora: dejavu-sans-fonts liberation-fonts google-noto-sans-symbols2-fonts)"
+
+
+def winetricks_rows():
+    if not shutil.which("winetricks"): return [("NOTE", "winetricks not installed: winecask tricks needs it")]
+    rows = [("OK", "winetricks found")]
+    need = [t for t in ("cabextract", "unzip") if not shutil.which(t)] + ([] if shutil.which("curl") or shutil.which("wget") else ["curl or wget"])
+    if need: rows.append(("WARN", f"winetricks also needs {', '.join(need)} for most verbs"))
+    if not (shutil.which("zenity") or shutil.which("kdialog")): rows.append(("NOTE", "no zenity or kdialog: the winetricks window won't open (verbs by name still work)"))
+    return rows
+
+
 def doctor_checks():
     rows = []
     bwrap, ver, dis = bwrap_features()
@@ -43,8 +82,9 @@ def doctor_checks():
     rows.append(("OK" if hard >= NOFILE_WANT else "WARN", f"open-file hard limit = {hard}" + ("" if hard >= NOFILE_WANT else f" (esync wants {NOFILE_WANT})")))
     gpu = h["dri"] or h["nvidia"]
     rows.append(("OK" if gpu else "WARN", "GPU devices present" if gpu else "no /dev/dri or /dev/nvidia*: no GPU for DXVK/VKD3D"))
-    rows.append(("OK" if shutil.which("vulkaninfo") else "NOTE", "vulkaninfo found: 'vulkaninfo --summary' shows the driver" if shutil.which("vulkaninfo") else "vulkaninfo not installed (package vulkan-tools); handy when a DXVK game won't start"))
-    rows.append(("OK" if shutil.which("winetricks") else "NOTE", "winetricks found" if shutil.which("winetricks") else "winetricks not installed: winecask tricks needs it"))
+    rows.append(vulkan_row())
+    rows.append(fonts_row())
+    rows += winetricks_rows()
     if h["hidraw"]: rows.append(("NOTE", f"{len(h['hidraw'])} /dev/hidraw* device(s): pads Wine reads raw need 'winecask set NAME hidraw 1', which also exposes raw keyboards to that prefix"))
     if os.geteuid() == 0: rows.append(("FAIL", "running as root: winecask refuses; use a normal user"))
     return rows
