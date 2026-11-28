@@ -183,7 +183,7 @@ def desktop_quote(s):
 def desktop_text(name, script):
     ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} run {desktop_quote(name)} %f".replace("\\", "\\\\")   # the key's own string escaping
     return (f"[Desktop Entry]\nType=Application\nName=winecask: {name}\nComment=Run Windows programs in the {name} sandbox\n"
-            f"Exec={ex}\nTerminal=false\nNoDisplay=true\nCategories=Wine;\nMimeType={DESKTOP_MIMES}\nStartupNotify=true\n")
+            f"Exec={ex}\nTerminal=false\nNoDisplay=true\nCategories=Utility;\nMimeType={DESKTOP_MIMES}\nStartupNotify=true\n")
 
 
 def cmd_desktop(a):
