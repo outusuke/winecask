@@ -226,6 +226,9 @@ def gui_load():
             row = Adw.ActionRow(title=title, subtitle=subtitle); b = Gtk.Button(label=label, valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: fn()); row.add_suffix(b); row.button = b; (group.add_row if isinstance(group, Adw.ExpanderRow) else group.add)(row); return row
 
+        def collapsed(self, page, title, subtitle):
+            r = Adw.ExpanderRow(title=title, subtitle=subtitle); self.group(page, "").add(r); return r
+
         def group(self, page, title, description=None):
             g = Adw.PreferencesGroup(title=title, description=description or ""); page.add(g); return g
 
@@ -254,7 +257,8 @@ def gui_load():
             self.action_row(g, "Browse files", "Open this prefix's C: drive in your file manager", "Open", self.open_files)
             self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
             self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
-            tools = Adw.ExpanderRow(title="Wine tools", subtitle="Wine's own programs, run inside this prefix"); self.group(progs, "").add(tools)
+            self.action_row(g, "Files saved by programs", "Files programs saved while running in their own folder. Review them, then apply or discard them", "Review…", self.overlay_dialog)
+            tools = self.collapsed(progs, "Wine tools", "Wine's own programs, run inside this prefix")
             for cmd, title in GUI_TOOLS: self.action_row(tools, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, *c.split()))
 
             g = self.group(comps, "Dependencies", "Installed into this prefix; downloads use the network")
@@ -262,7 +266,7 @@ def gui_load():
             for title, sub, verb, opt in GUI_DEPS:
                 r = self.action_row(g, title, sub, "Install", lambda v=verb, o=opt: self.install_dep(v, o))
                 tick = Gtk.Image(icon_name="object-select-symbolic", visible=False, tooltip_text="Installed in this prefix"); r.add_prefix(tick); self.dep_rows[verb] = (r.button, tick)
-            g = self.group(comps, "Fonts", "Fixes missing letters and symbols")
+            g = self.collapsed(comps, "Fonts", "Fixes missing letters and symbols")
             self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
             self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
             g = self.group(comps, "Winetricks", "Anything else winetricks offers; uses the network")
@@ -274,9 +278,10 @@ def gui_load():
             self.runner_values = [""]
             self.runner_row = Adw.ComboRow(title="Wine to use", subtitle="Wine from your system, or a build you added", model=Gtk.StringList.new(["System Wine"]))
             self.runner_row.connect("notify::selected", self.on_runner); build.add(self.runner_row)
-            self.action_row(build, "Add a build from a file", "A Wine build archive (.tar.xz, .tar.gz, .tar.bz2) you downloaded; it appears in the list above", "Choose…", self.pick_runner)
-            self.action_row(build, "Download a build", "Pick one from a list (Kron4ek, GE-Proton) or paste a link; uses the network", "Download…", self.download_runner)
-            self.action_row(build, "Remove a build", "Delete a build you added or downloaded; refused while a prefix uses it", "Remove…", self.remove_runner)
+            more = Adw.ExpanderRow(title="Manage builds", subtitle="Add one from a file, download one, or remove one"); build.add(more)
+            self.action_row(more, "Add a build from a file", "A Wine build archive (.tar.xz, .tar.gz, .tar.bz2) you downloaded; it appears in the list above", "Choose…", self.pick_runner)
+            self.action_row(more, "Download a build", "Pick one from a list (Kron4ek, GE-Proton) or paste a link; uses the network", "Download…", self.download_runner)
+            self.action_row(more, "Remove a build", "Delete a build you added or downloaded; refused while a prefix uses it", "Remove…", self.remove_runner)
             wine, launch = self.group(sets, "Wine", "Used on every run (winecask run has flags for a single run)"), self.group(sets, "Start")
             self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
             self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
@@ -286,11 +291,10 @@ def gui_load():
             self.texts = {}
             for key, title in GUI_RUN_TEXTS:
                 r = Adw.EntryRow(title=title, show_apply_button=True); r.connect("apply", self.on_text, key); (wine if key == "winedebug" else launch).add(r); self.texts[key] = r
-            self.env_group = self.group(sets, "Environment variables", "NAME=value, for every run of this prefix")
+            self.env_group = self.collapsed(sets, "Environment variables", "NAME=value, for every run of this prefix")
             self.env_rows = []
-            self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add(self.env_add)
+            self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add_row(self.env_add)
             g = self.group(sets, "Danger")
-            self.action_row(g, "Files saved by programs", "Files programs saved while running in their own folder. Review them, then copy them into the real folder or discard them", "Review…", self.overlay_dialog)
             self.action_row(g, "Reset", "Start over: deletes the Wine prefix, installed programs and everything saved here. Settings are kept", "Reset…", lambda: self.confirm("Reset", "reset", False))
             self.action_row(g, "Remove", "Deletes this prefix completely, including its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
 
@@ -484,8 +488,8 @@ def gui_load():
             for v in cfg["setenv"]:
                 k, _, val = v.partition("=")
                 r = Adw.ActionRow(title=k, subtitle=val, use_markup=False); r.add_suffix(self.trash(lambda k=k: self.on_env_del(k)))
-                self.env_group.add(r); self.env_rows.append(r)
-            self.env_group.add(self.env_add)
+                self.env_group.add_row(r); self.env_rows.append(r)
+            self.env_group.add_row(self.env_add)
 
         def on_env_add(self, row):
             if not self.cur: return
