@@ -94,6 +94,7 @@ SETTINGS_HELP = {
     "pre_launch": "shell command run inside the sandbox before every 'run'; if it fails nothing starts",
 }
 
+UNDO_MINUTES = 10                # how long a copy of saved files into a program folder can be undone
 LIVE_POLL = 5                    # seconds between looks at the saved changes of a running program
 
 # Wine builds you can download: short name -> GitHub owner/repo (any other owner/repo works too).

@@ -30,7 +30,8 @@ Turn it on for one run (`winecask run --dir NAME game.exe`), for a saved program
 
 ```
 winecask dir NAME list      # what was saved, and where
-winecask dir NAME recover   # copy the saved files into the real folder
+winecask dir NAME recover   # copy the saved files into the real folder (what it replaces is kept for 10 minutes)
+winecask dir NAME undo      # put the replaced files back and keep the saved files in the prefix again
 winecask dir NAME clear     # discard them
 ```
 

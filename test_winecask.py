@@ -622,23 +622,34 @@ class Commands(unittest.TestCase):
         self.assertEqual(S.overlay_notes("ov4", ["/g"]), [])
         open(f"{S.overlay_dir('ov4', '/g')}/upper/s.dat", "w").write("x")
         notes = S.overlay_notes("ov4", ["/g"])
-        self.assertEqual(len(notes), 1); self.assertIn("/g: the program saved 1 file,", notes[0]); self.assertIn("winecask gui (Settings, Review)", notes[0]); self.assertIn("dir ov4 recover", notes[0])
+        self.assertEqual(len(notes), 1); self.assertIn("/g: the program saved 1 file,", notes[0][0]); self.assertIn("winecask gui (Settings, Review)", notes[0][1]); self.assertIn("dir ov4 recover", notes[0][1])
         self.assertEqual(S.overlay_notes("ov4", ["/h"]), []); self.assertEqual(S.overlay_summary("ov4"), (1, 0))
 
     def test_saved_files_notice_goes_to_the_desktop_when_there_is_no_terminal(self):
-        bin_dir = tempfile.mkdtemp(dir=TMP); log = f"{bin_dir}/log"
-        open(f"{bin_dir}/notify-send", "w").write(f'#!/bin/sh\nprintf "%s|" "$@" >> {log}\n'); os.chmod(f"{bin_dir}/notify-send", 0o755)
-        old = os.environ["PATH"], os.environ.pop("WINECASK_GUI"), os.isatty
-        os.environ["PATH"] = f"{bin_dir}:{old[0]}"; S.os.isatty = lambda fd: False
+        bin_dir = tempfile.mkdtemp(dir=TMP); log, launched = f"{bin_dir}/log", f"{bin_dir}/launched"
+        def fake(actions):
+            with open(f"{bin_dir}/notify-send", "w") as f: f.write('#!/bin/sh\n[ "$1" = --help ] && { echo "%s"; exit 0; }\nprintf "%%s|" "$@" >> %s\necho review\n' % ("  -A, --action=TEXT" if actions else "", log))
+            os.chmod(f"{bin_dir}/notify-send", 0o755)
+        def waited(path):
+            for _ in range(100):
+                if os.path.exists(path): return True
+                time.sleep(0.05)
+            return False
+        old = os.environ["PATH"], os.environ.pop("WINECASK_GUI"), os.isatty, S.review_argv
+        os.environ["PATH"] = f"{bin_dir}:{old[0]}"; S.os.isatty = lambda fd: False; S.review_argv = lambda n: ["sh", "-c", f"echo $0 >> {launched}", n]
         try:
-            err = quiet(S.tell_saved, "ov6", "saved things")[2]
-            self.assertEqual(err, ""); self.assertEqual(open(log).read(), "-a|winecask|winecask: ov6|saved things|")
-            S.os.isatty = lambda fd: True; self.assertIn("saved things", quiet(S.tell_saved, "ov6", "saved things")[2])
-            S.os.isatty = lambda fd: False; os.environ["WINECASK_GUI"] = "1"; self.assertIn("saved things", quiet(S.tell_saved, "ov6", "saved things")[2])
+            fake(True); self.assertEqual(quiet(S.tell_saved, "ov6", "saved things", "do this")[2], "")
+            self.assertTrue(waited(launched)); self.assertEqual(open(launched).read().strip(), "ov6")
+            self.assertEqual(open(log).read(), "-a|winecask|-A|default=Review|-A|review=Review|winecask: ov6|saved things. Click to review them.|")
+            os.unlink(log); fake(False); self.assertEqual(quiet(S.tell_saved, "ov6", "saved things", "do this")[2], ""); self.assertEqual(open(log).read(), "-a|winecask|winecask: ov6|saved things. do this|")
+            S.os.isatty = lambda fd: True; self.assertIn("saved things. do this", quiet(S.tell_saved, "ov6", "saved things", "do this")[2])
+            S.os.isatty = lambda fd: False; os.environ["WINECASK_GUI"] = "1"; self.assertIn("saved things. do this", quiet(S.tell_saved, "ov6", "saved things", "do this")[2])
             del os.environ["WINECASK_GUI"]; open(f"{bin_dir}/notify-send", "w").write("#!/bin/sh\nexit 1\n")
-            self.assertIn("saved things", quiet(S.tell_saved, "ov6", "saved things")[2])
-        finally: os.environ["PATH"], os.environ["WINECASK_GUI"], S.os.isatty = old
+            self.assertIn("saved things. do this", quiet(S.tell_saved, "ov6", "saved things", "do this")[2])
+        finally: os.environ["PATH"], os.environ["WINECASK_GUI"], S.os.isatty, S.review_argv = old
         self.assertEqual(S.files_text(1), "1 file"); self.assertEqual(S.files_text(3), "3 files")
+        self.assertEqual(S.review_argv("x")[2:], ["gui", "--review", "x"])
+        for bad in (["x"], ["--review"], ["--review", "bad name!"], ["--review", "a", "b"]): self.assertNotEqual(quiet(S.cmd_gui, bad)[0], 0)
 
     def test_live_notice_while_the_program_runs(self):
         S.ensure_overlay("ln", "/g"); S.ensure_overlay("ln", "/h")
@@ -654,16 +665,42 @@ class Commands(unittest.TestCase):
         self.assertEqual(quiet(lambda: S.wait_notifying(Proc(), "ln", [], poll=0.01))[2], "")
 
     def test_saved_files_dialog_texts(self):
-        S.ensure_overlay("ov5", "/g"); up = f"{S.overlay_dir('ov5', '/g')}/upper"
-        for n in ("a.dat", "b.dat"): open(f"{up}/{n}", "w").close()
-        found = S.overlay_folders("ov5")
-        self.assertEqual(S.saved_files_rows(found), [("a.dat", "/g"), ("b.dat", "/g")])
-        self.assertEqual(S.saved_files_rows(found, limit=1), [("a.dat", "/g"), ("and 1 more", "")])
-        self.assertNotIn("does not delete", S.saved_files_body(found)); self.assertIn("does not delete", S.saved_files_body([dict(found[0], gone=1)]))
-        self.assertEqual((S.plural(1, "file"), S.plural(2, "file")), ("1 file", "2 files"))
+        real = tempfile.mkdtemp(dir=TMP); open(f"{real}/a.txt", "w").write("old"); S.ensure_overlay("ov5", real); up = f"{S.overlay_dir('ov5', real)}/upper"
+        for n in ("a.txt", "b.txt"): open(f"{up}/{n}", "w").write("xyz")
+        found = S.overlay_folders("ov5"); t = os.stat(f"{up}/a.txt").st_mtime
+        self.assertEqual([f[:2] for f in S.overlay_files(found[0])], [("a.txt", "replaces"), ("b.txt", "new")])
+        rows = S.saved_files_rows(found, now=t + 90)
+        self.assertEqual(rows, [("a.txt", "Replaces a file in the folder · 1 KiB · 1 min ago", "replaces"), ("b.txt", "New file · 1 KiB · 1 min ago", "new")])
+        self.assertEqual(S.saved_files_rows(found, limit=1, now=t)[1], ("and 1 more", "", None))
+        body = S.saved_files_body(found, rows); self.assertIn(S.tilde(real), body); self.assertIn("replaces 1 file already in the folder", body); self.assertIn("10 minutes", body); self.assertNotIn("deleted stay", body)
+        self.assertIn("Copy adds them", S.saved_files_body(found, rows[1:])); self.assertIn("deleted stay", S.saved_files_body([dict(found[0], gone=1)], rows))
+        self.assertEqual((S.plural(1, "file"), S.plural(2, "file"), S.fmt_size(0), S.fmt_size(300), S.fmt_size(5 << 20)), ("1 file", "2 files", "0 KiB", "1 KiB", "5.0 MiB"))
         self.assertEqual(S.dir_result_text(["recovered 1 file(s)"], "/g"), "Copied 1 file to /g.")
         self.assertEqual(S.dir_result_text(["winecask: /g: 1 deleted file(s) were not deleted in the real folder", "recovered 3 file(s)"]), "Copied 3 files to their program folders. Deleted files were not deleted there.")
-        self.assertEqual(S.dir_result_text(["forgot 2 program folder(s)"]), "Discarded the saved files."); self.assertEqual(S.dir_result_text([]), "Done")
+        self.assertEqual(S.dir_result_text(["forgot 2 program folder(s)"]), "Discarded the saved files.")
+        self.assertEqual(S.dir_result_text(["undone: 1 replaced file(s) put back, 2 copied file(s) removed; the saved files are in the prefix again"]), "Undone: put back 1 replaced file and removed 2 copied files. The saved files are in the prefix again.")
+        self.assertEqual(S.dir_result_text([]), "Done")
+
+    def test_dir_recover_can_be_undone_for_a_few_minutes(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov7"])
+        real = tempfile.mkdtemp(dir=TMP); open(f"{real}/old.txt", "w").write("orig"); S.ensure_overlay("ov7", real)
+        up = f"{S.overlay_dir('ov7', real)}/upper"; os.makedirs(f"{up}/sub"); open(f"{up}/old.txt", "w").write("new"); open(f"{up}/sub/s.dat", "w").write("s")
+        self.assertIsNone(S.undo_info("ov7")); self.assertIn("nothing to undo", quiet(S.cmd_dir, ["--yes", "ov7", "undo"])[1])
+        out = quiet(S.cmd_dir, ["--yes", "ov7", "recover"])[1]; self.assertIn("recovered 2 file(s)", out); self.assertIn("dir ov7 undo", out)
+        u = S.undo_info("ov7"); self.assertEqual((u["files"], u["replaced"], u["folders"], u["until"] - u["stamp"]), (2, 1, [real], 600))
+        self.assertEqual(S.overlay_folders("ov7"), []); self.assertIn("can be undone until", quiet(S.cmd_dir, ["ov7", "list"])[1])
+        self.assertEqual(open(f"{real}/old.txt").read(), "new")
+        S.ensure_overlay("ov7", real); open(f"{S.overlay_dir('ov7', real)}/upper/later.dat", "w").close()
+        code, _, err = quiet(S.cmd_dir, ["--yes", "ov7", "undo"]); self.assertEqual(code, 1); self.assertIn("saved new files since the copy", err); self.assertEqual(open(f"{real}/old.txt").read(), "new")
+        shutil.rmtree(S.overlay_root("ov7"))
+        out = quiet(S.cmd_dir, ["--yes", "ov7", "undo"])[1]; self.assertIn("undone: 1 replaced file(s) put back, 1 copied file(s) removed", out)
+        self.assertEqual(open(f"{real}/old.txt").read(), "orig"); self.assertFalse(os.path.exists(f"{real}/sub/s.dat")); self.assertIsNone(S.undo_info("ov7"))
+        self.assertEqual(S.overlay_summary("ov7"), (2, 0)); self.assertEqual(open(f"{up}/old.txt").read(), "new")
+        quiet(S.cmd_dir, ["--yes", "ov7", "recover"]); self.assertIsNotNone(S.undo_info("ov7"))
+        S.purge_undo("ov7", now=time.time() + 599); self.assertIsNotNone(S.undo_info("ov7"))
+        S.purge_undo("ov7", now=time.time() + 601); self.assertIsNone(S.undo_info("ov7")); self.assertEqual(S.undo_stamps("ov7"), [])
+        S.ensure_overlay("ov7", real); open(f"{S.overlay_dir('ov7', real)}/upper/q.dat", "w").close(); quiet(S.cmd_dir, ["--yes", "ov7", "recover"]); self.assertTrue(os.path.isdir(S.undo_root("ov7")))
+        quiet(S.cmd_reset, ["--yes", "ov7"]); self.assertFalse(os.path.exists(S.undo_root("ov7")))
 
     def test_reset_and_remove_clear_overlays(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov2"])
@@ -1452,18 +1489,22 @@ class Gui(unittest.TestCase):
     def test_15_saved_files_review_reports_without_the_log(self):
         w = self.win; self.select("gui1"); toasts = []
         real = w.toast; w.toast = lambda text, button=None, then=None: toasts.append((text, button))
+        def run(*a):
+            done = []; w.job("dir", "--yes", "gui1", *a, then=lambda: done.append(1)); self.assertTrue(self.spin(lambda: done))
         try:
-            shutil.rmtree(S.overlay_root("gui1"), ignore_errors=True); w.overlay_dialog()
+            shutil.rmtree(S.overlay_root("gui1"), ignore_errors=True); shutil.rmtree(S.undo_root("gui1"), ignore_errors=True); w.overlay_dialog()
             self.assertEqual(toasts, [("No files saved by programs yet", None)])
-            dest = tempfile.mkdtemp(dir=TMP); S.ensure_overlay("gui1", dest); open(f"{S.overlay_dir('gui1', dest)}/upper/s.dat", "w").close()
-            w.overlay_dialog(); d = w.get_visible_dialog(); self.assertTrue(d.has_response("recover") and d.has_response("clear")); self.assertEqual(len(toasts), 1); d.force_close()
-            w.expander.set_expanded(False); done = []
-            w.job("dir", "--yes", "gui1", "recover", then=lambda: done.append(1)); self.assertTrue(self.spin(lambda: done))
-            S.ensure_overlay("gui1", dest); open(f"{S.overlay_dir('gui1', dest)}/upper/t.dat", "w").close()
-            w.job("dir", "--yes", "gui1", "clear", then=lambda: done.append(2)); self.assertTrue(self.spin(lambda: len(done) == 2))
+            dest = tempfile.mkdtemp(dir=TMP); open(f"{dest}/s.dat", "w").write("old"); S.ensure_overlay("gui1", dest); open(f"{S.overlay_dir('gui1', dest)}/upper/s.dat", "w").write("new")
+            w.overlay_dialog(); d = w.get_visible_dialog(); self.assertTrue(d.has_response("recover") and d.has_response("clear")); self.assertIn("Replaces a file", S.saved_files_rows(S.overlay_folders("gui1"))[0][1]); d.force_close()
+            w.expander.set_expanded(False); run("recover")
+            w.overlay_dialog(); d = w.get_visible_dialog(); self.assertTrue(d.has_response("undo") and not d.has_response("recover")); d.force_close()
+            run("undo"); self.assertEqual(open(f"{dest}/s.dat").read(), "old"); w.overlay_dialog(); d = w.get_visible_dialog(); self.assertTrue(d.has_response("recover")); d.force_close()
+            run("clear"); self.assertEqual(S.overlay_folders("gui1"), [])
+            w.show_review("gui2"); self.assertEqual(w.cur, "gui2"); w.show_review("nope-none")
         finally: w.toast = real
-        self.assertTrue(os.path.exists(f"{dest}/s.dat")); self.assertFalse(os.path.exists(f"{dest}/t.dat"))
-        self.assertEqual([t for t, _b in toasts[1:]], [f"Copied 1 file to their program folders.", "Discarded the saved files."]); self.assertFalse(w.expander.get_expanded())
+        self.assertEqual([t for t, _b in toasts[1:]], ["Copied 1 file to their program folders.", "Undone: put back 1 replaced file and removed 0 copied files. The saved files are in the prefix again.",
+                                                     "Discarded the saved files.", "No files saved by programs yet", "No prefix named nope-none"])
+        self.assertFalse(w.expander.get_expanded()); self.select("gui1")
 
     def test_13_failed_run_offers_wine_errors(self):
         w = self.win; self.select("gui1"); calls = []; real = w.toast

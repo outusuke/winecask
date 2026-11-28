@@ -37,21 +37,43 @@ def plural(n, word):
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
-def saved_files_rows(found, limit=200):
-    rows = [(r, tilde(x["folder"])) for x in found for r in x["names"]]
-    return rows[:limit] + ([(f"and {len(rows) - limit} more", "")] if len(rows) > limit else [])
+def fmt_size(b):
+    return f"{b / 1048576:.1f} MiB" if b >= 1048576 else f"{max(1, b // 1024) if b else 0} KiB"
 
 
-def saved_files_body(found):
-    return ("Programs started in their own folder saved these files in the prefix; the original folders are unchanged. "
-            "Copying replaces files with the same name" + (" and does not delete files the program deleted." if any(x["gone"] for x in found) else "."))
+SAVED_KINDS = {"new": ("New file", "document-new-symbolic"), "replaces": ("Replaces a file in the folder", "document-edit-symbolic"),
+               "deleted": ("Deleted by the program, stays in the folder", "user-trash-symbolic")}
+
+
+def saved_files_rows(found, limit=200, now=None):
+    """[(name, detail, kind)] for the list in the Review window."""
+    now = now or time.time(); rows = []
+    for x in found:
+        for rel, kind, size, mtime in overlay_files(x):
+            detail = [SAVED_KINDS[kind][0]] + ([fmt_size(size)] if kind != "deleted" else []) + [f"{fmt_age(max(0, int(now - mtime)))} ago"] + ([tilde(x["folder"])] if len(found) > 1 else [])
+            rows.append((rel, " · ".join(detail), kind))
+    return rows[:limit] + ([(f"and {len(rows) - limit} more", "", None)] if len(rows) > limit else [])
+
+
+def saved_files_body(found, rows):
+    replaces = sum(1 for r in rows if r[2] == "replaces")
+    text = ("Programs started in their own folder saved these files in the prefix; the original folders are unchanged. "
+            + (f"Copy replaces {plural(replaces, 'file')} already in the folder; they are kept for {UNDO_MINUTES} minutes so you can undo." if replaces else f"Copy adds them to the folder; you can undo it for {UNDO_MINUTES} minutes.")
+            + (" Files the program deleted stay in the folder." if any(x["gone"] for x in found) else ""))
+    return f"{tilde(found[0]['folder'])}\n\n{text}" if len(found) == 1 else text
+
+
+def undo_text(u):
+    where = ", ".join(tilde(f) for f in u["folders"])
+    return f"{plural(u['files'], 'file')} copied into {where}. {plural(u['replaced'], 'replaced file')} kept until {time.strftime('%H:%M', time.localtime(u['until']))}. Undo puts the replaced files back and returns the saved files to the prefix."
 
 
 def dir_result_text(lines, folder=None):
     t = "\n".join(lines)
-    m, g = re.search(r"recovered (\d+) file", t), re.search(r"forgot (\d+) program folder", t)
+    m, g, u = re.search(r"recovered (\d+) file", t), re.search(r"forgot (\d+) program folder", t), re.search(r"undone: (\d+) replaced file\(s\) put back, (\d+) copied", t)
     if m: out = f"Copied {plural(int(m[1]), 'file')} to " + (tilde(folder) if folder else "their program folders") + "."
     elif g: out = "Discarded the saved files."
+    elif u: return f"Undone: put back {plural(int(u[1]), 'replaced file')} and removed {plural(int(u[2]), 'copied file')}. The saved files are in the prefix again."
     else: return "Done"
     return out + (" Deleted files were not deleted there." if "not deleted in the real folder" in t else "")
 
@@ -598,21 +620,34 @@ def gui_load():
         def overlay_dialog(self):
             if not self.cur: return
             n = self.cur; found = [x for x in overlay_folders(n) if x["files"] or x["gone"]]
-            if not found: self.toast("No files saved by programs yet"); return
-            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
-            for title, sub in saved_files_rows(found): lst.append(Adw.ActionRow(title=title, subtitle=sub, use_markup=False))
-            d = Adw.AlertDialog(heading=f"Files saved by programs in {n}", body=saved_files_body(found))
+            if not found:
+                u = undo_info(n)
+                if not u: self.toast("No files saved by programs yet"); return
+                d = Adw.AlertDialog(heading="Undo the last copy?", body=undo_text(u)); d.add_response("close", "Close"); d.add_response("undo", "Undo copy")
+                d.set_default_response("close"); d.set_close_response("close")
+                d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "undo" and self.job("dir", "--yes", n, "undo", then=self.refresh)); return
+            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE); rows = saved_files_rows(found)
+            for title, sub, kind in rows:
+                r = Adw.ActionRow(title=title, subtitle=sub, use_markup=False)
+                if kind: r.add_prefix(Gtk.Image(icon_name=SAVED_KINDS[kind][1]))
+                lst.append(r)
+            d = Adw.AlertDialog(heading=f"Files saved by programs in {n}", body=saved_files_body(found, rows))
             d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
             d.add_response("close", "Close"); d.add_response("clear", "Discard"); d.add_response("recover", "Copy to folder" if len(found) == 1 else "Copy to folders")
             d.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE); d.set_response_appearance("recover", Adw.ResponseAppearance.SUGGESTED)
             d.set_default_response("close"); d.set_close_response("close")
             folder = found[0]["folder"] if len(found) == 1 else None
             def report(lines):
-                self.toast(dir_result_text(lines, folder), *(("Open folder", lambda: self.open_path(folder)) if folder and "recovered" in "".join(lines) else ()))
+                self.toast(dir_result_text(lines, folder), *(("Undo", lambda: self.job("dir", "--yes", n, "undo", then=self.refresh)) if "recovered" in "".join(lines) else ()))
             def done(dl, res):
                 r = dl.choose_finish(res)
                 if r in ("clear", "recover"): self.job("dir", "--yes", n, r, then=self.refresh, report=report)
             d.choose(self, None, done)
+
+        def show_review(self, name):
+            row = self.prefix_rows.get(name)
+            if not row: self.toast(f"No prefix named {name}"); return
+            self.plist.select_row(row); self.overlay_dialog()
 
         def pick(self, title, cb):
             f = Gtk.FileFilter(name="Windows programs")
@@ -629,7 +664,7 @@ def gui_load():
         # ---- jobs: run winecask itself, stream its output into the log
         def toast(self, text, button=None, then=None):
             t = Adw.Toast(title=text)
-            if button: t.set_button_label(button); t.connect("button-clicked", lambda _t: then())
+            if button: t.set_button_label(button); t.set_timeout(10); t.connect("button-clicked", lambda _t: then())
             self.toasts.add_toast(t)
 
         def log(self, text):
@@ -681,9 +716,16 @@ def gui_load():
 
 
 def cmd_gui(a):
-    if a: die("usage: winecask gui   (a window to make prefixes, run and install programs, and change sandbox settings)")
+    if a[:1] == ["--review"] and len(a) == 2: check_name(a[1])
+    elif a: die("usage: winecask gui [--review NAME]   (a window to make prefixes, run and install programs, and change sandbox settings; --review opens the files a prefix's programs saved)")
     Adw, Window = gui_load()
+    from gi.repository import Gio
     os.environ["WINECASK_GUI"] = "1"
-    app = Adw.Application(application_id=APP_ID)
-    app.connect("activate", lambda ap: (ap.props.active_window or Window(ap)).present())
-    sys.exit(app.run([sys.argv[0]]))
+    def command_line(ap, cl):
+        args = cl.get_arguments()[1:]
+        w = ap.props.active_window or Window(ap); w.present()
+        if args[:1] == ["--review"] and len(args) == 2: w.show_review(args[1])
+        return 0
+    app = Adw.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+    app.connect("command-line", command_line)
+    sys.exit(app.run([sys.argv[0]] + a))

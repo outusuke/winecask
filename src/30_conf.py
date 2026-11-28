@@ -18,6 +18,10 @@ def overlay_root(name):
     return f"{prefix_root(name)}/overlay"
 
 
+def undo_root(name):
+    return f"{prefix_root(name)}/undo"
+
+
 def overlay_dir(name, folder):
     """Where the writes to `folder` go: overlay/<hash of the path>, holding upper/ and work/."""
     return f"{overlay_root(name)}/{hashlib.sha256(folder.encode()).hexdigest()[:16]}"

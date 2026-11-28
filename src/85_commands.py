@@ -64,22 +64,72 @@ def overlay_summary(name):
     return sum(x["files"] for x in f), sum(x["gone"] for x in f)
 
 
+def overlay_files(x):
+    """(relative name, new | replaces | deleted, bytes, mtime) of every change in one program folder's overlay."""
+    up = f"{x['dir']}/upper"; out = []
+    for root, dirs, fs in os.walk(up):
+        for n in dirs + fs:
+            p = os.path.join(root, n)
+            try: st = os.lstat(p)
+            except OSError: continue
+            rel = os.path.relpath(p, up)
+            if stat.S_ISCHR(st.st_mode) and st.st_rdev == 0: out.append((rel, "deleted", 0, st.st_mtime))
+            elif stat.S_ISREG(st.st_mode): out.append((rel, "replaces" if os.path.isfile(os.path.join(x["folder"], rel)) else "new", st.st_size, st.st_mtime))
+    return sorted(out)
+
+
+def undo_stamps(name):
+    try: return sorted(int(d) for d in os.listdir(undo_root(name)) if d.isdigit())
+    except OSError: return []
+
+
+def purge_undo(name, now=None):
+    for s in undo_stamps(name):
+        if s < (now or time.time()) - UNDO_MINUTES * 60: shutil.rmtree(f"{undo_root(name)}/{s}", ignore_errors=True)
+
+
+def undo_info(name):
+    """The last copy that can still be undone, or None: {"stamp", "files", "replaced", "folders", "until"}."""
+    purge_undo(name); stamps = undo_stamps(name)
+    if not stamps: return None
+    b = f"{undo_root(name)}/{stamps[-1]}"; files = replaced = 0; folders = []
+    for k in sorted(os.listdir(b)):
+        if k.endswith(".replaced"): replaced += sum(len(fs) for _, _, fs in os.walk(f"{b}/{k}")); continue
+        files += overlay_changes(f"{b}/{k}/upper")[0]
+        try:
+            with open(f"{b}/{k}/path") as f: folders.append(f.read().strip())
+        except OSError: pass
+    return {"stamp": stamps[-1], "files": files, "replaced": replaced, "folders": folders, "until": stamps[-1] + UNDO_MINUTES * 60}
+
+
 def files_text(n):
     return f"{n} file" + ("" if n == 1 else "s")
 
 
-def tell_saved(name, text):
-    """A desktop notification when nobody is looking at a terminal (started from a menu or file manager); otherwise a plain line."""
-    if os.isatty(2) or os.environ.get("WINECASK_GUI") or not shutil.which("notify-send"): warn(text); return
+def review_argv(name):
+    return [sys.executable, os.path.realpath(__file__), "gui", "--review", name]
+
+
+# Waits in the background for a click on the notification, then runs the rest of the arguments; a dismissed notification prints nothing.
+NOTIFY_SH = '( a=$(notify-send -a winecask -A default=Review -A review=Review "$1" "$2"); case "$a" in default|review) shift 2; exec "$@";; esac ) &'
+
+
+def tell_saved(name, text, hint):
+    """A desktop notification when nobody is looking at a terminal (started from a menu or file manager), one you can click to review; otherwise a plain line."""
+    if os.isatty(2) or os.environ.get("WINECASK_GUI") or not shutil.which("notify-send"): warn(f"{text}. {hint}"); return
     try:
-        if subprocess.run(["notify-send", "-a", "winecask", f"winecask: {name}", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0: return
+        if "--action" in subprocess.run(["notify-send", "--help"], capture_output=True, text=True, timeout=5).stdout:
+            subprocess.run(["sh", "-c", NOTIFY_SH, "sh", f"winecask: {name}", f"{text}. Click to review them.", *review_argv(name)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, timeout=5)
+            return
+        if subprocess.run(["notify-send", "-a", "winecask", f"winecask: {name}", f"{text}. {hint}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0: return
     except (OSError, subprocess.TimeoutExpired): pass
-    warn(text)
+    warn(f"{text}. {hint}")
 
 
 def overlay_notes(name, dirs):
-    return [f"{tilde(x['folder'])}: the program saved {files_text(x['files'])}" + (f" and deleted {files_text(x['gone'])}" if x["gone"] else "")
-            + f", kept in the prefix; the folder is unchanged. To copy or discard them: winecask gui (Settings, Review), or winecask dir {name} recover | clear"
+    """After a run: (what happened, what to do) for each program folder that holds saved changes."""
+    return [(f"{tilde(x['folder'])}: the program saved {files_text(x['files'])}" + (f" and deleted {files_text(x['gone'])}" if x["gone"] else "") + ", kept in the prefix; the folder is unchanged",
+             f"To copy or discard them: winecask gui (Settings, Review), or winecask dir {name} recover | clear")
             for x in overlay_folders(name) if x["folder"] in dirs and (x["files"] or x["gone"])]
 
 
@@ -94,7 +144,7 @@ def wait_notifying(p, name, dirs, poll=LIVE_POLL):
             for x in overlay_folders(name):
                 f = x["folder"]
                 if f in dirs and f not in told and (x["files"], x["gone"]) != seen.get(f, (0, 0)):
-                    told.add(f); tell_saved(name, f"{tilde(f)}: the program saved files; they go to the prefix, not the folder (winecask dir {name} list | recover)")
+                    told.add(f); tell_saved(name, f"{tilde(f)}: the program saved files; they go to the prefix, not the folder", f"winecask gui (Settings, Review), or winecask dir {name} list | recover")
 
 
 def overlay_line(o):
@@ -138,7 +188,7 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
         f.close()
         if xauth and os.path.exists(xauth): os.unlink(xauth)
         if host.get("overlay") and dirs:
-            for n in overlay_notes(name, dirs): tell_saved(name, n)
+            for n in overlay_notes(name, dirs): tell_saved(name, *n)
 
 
 WIN_EXTS = (".exe", ".msi", ".lnk", ".bat", ".cmd", ".com")
@@ -245,11 +295,40 @@ def cmd_install(a):
     sys.exit(prefix_run(name, "install", cmd + a[2:], o, files, dirs))
 
 
+def dir_undo(name, yes):
+    stamps = undo_stamps(name)
+    if not stamps: print("nothing to undo"); return
+    if any(r["name"] == name for r in find_runs()): die(f"{name} is running; stop it first (winecask stop {name})")
+    b = f"{undo_root(name)}/{stamps[-1]}"; todo = []
+    for k in sorted(k for k in os.listdir(b) if not k.endswith(".replaced")):
+        with open(f"{b}/{k}/path") as f: folder = f.read().strip()
+        here = f"{overlay_root(name)}/{k}"
+        if os.path.exists(here) and overlay_changes(f"{here}/upper")[:2] != (0, 0): die(f"{folder}: the program saved new files since the copy; copy or discard those first")
+        todo.append((k, folder, here))
+    if not confirm(f"undo the last copy: put the replaced files back in {len(todo)} program folder(s), remove the files it added, and keep the saved files in the prefix again?", yes): die("not undone")
+    back = removed = 0
+    for k, folder, here in todo:
+        up = f"{b}/{k}/upper"
+        for root, _, fs in os.walk(up):
+            for f in fs:
+                src = os.path.join(root, f)
+                if not stat.S_ISREG(os.lstat(src).st_mode): continue
+                rel = os.path.relpath(src, up); dest = os.path.join(folder, rel); old = os.path.join(b, f"{k}.replaced", rel)
+                if os.path.isfile(old): shutil.copy2(old, dest); back += 1
+                else:
+                    try: os.unlink(dest); removed += 1
+                    except OSError: pass
+        shutil.rmtree(here, ignore_errors=True); os.makedirs(overlay_root(name), mode=0o700, exist_ok=True); os.rename(f"{b}/{k}", here)
+    shutil.rmtree(b, ignore_errors=True)
+    print(f"undone: {back} replaced file(s) put back, {removed} copied file(s) removed; the saved files are in the prefix again")
+
+
 def cmd_dir(a):
-    usage = "usage: winecask dir [--yes] NAME list | recover [FOLDER] | clear [FOLDER]   (what programs saved in their own folders through --dir; recover copies the saved files into the real folder, clear discards them; nothing else touches the originals)"
+    usage = "usage: winecask dir [--yes] NAME list | recover [FOLDER] | clear [FOLDER] | undo   (what programs saved in their own folders through --dir; recover copies the saved files into the real folder and keeps what it replaced for a few minutes, undo reverts the last recover, clear discards them; nothing else touches the originals)"
     o, a = parse_args(a, ("--yes",))
-    if len(a) < 2 or a[1] not in ("list", "recover", "clear") or len(a) > (2 if a[1] == "list" else 3): die(usage)
-    name = check_name(a[0]); load_conf(name)
+    if len(a) < 2 or a[1] not in ("list", "recover", "clear", "undo") or len(a) > (2 if a[1] in ("list", "undo") else 3): die(usage)
+    name = check_name(a[0]); load_conf(name); purge_undo(name)
+    if a[1] == "undo": dir_undo(name, o.get("--yes")); return
     found = overlay_folders(name)
     if a[1] == "list":
         for x in found:
@@ -257,24 +336,29 @@ def cmd_dir(a):
             for n in x["names"][:20]: print(f"    {n}")
             if len(x["names"]) > 20: print(f"    ... and {len(x['names']) - 20} more")
         if not found: print("no saved changes in program folders")
+        u = undo_info(name)
+        if u: print(f"last copy can be undone until {time.strftime('%H:%M', time.localtime(u['until']))}: {u['files']} file(s) copied, {u['replaced']} replaced (winecask dir {name} undo)")
         return
     if len(a) == 3: found = [x for x in found if x["folder"] == os.path.abspath(a[2])]
     if not found: print("nothing to forget"); return
     if any(r["name"] == name for r in find_runs()): die(f"{name} is running; stop it first (winecask stop {name})")
     if a[1] == "recover":
-        n = sum(x["files"] for x in found)
-        if not confirm(f"copy {n} saved file(s) into {len(found)} real program folder(s), overwriting files of the same name, then forget the saved changes?", o.get("--yes")): die("not copied")
+        n = sum(x["files"] for x in found); bundle = f"{undo_root(name)}/{int(time.time())}"
+        if not confirm(f"copy {n} saved file(s) into {len(found)} real program folder(s), overwriting files of the same name (they are kept for {UNDO_MINUTES} minutes, winecask dir {name} undo), then forget the saved changes?", o.get("--yes")): die("not copied")
         for x in found:
-            up = f"{x['dir']}/upper"
+            up = f"{x['dir']}/upper"; key = os.path.basename(x["dir"])
             for root, _, fs in os.walk(up):
                 for f in fs:
                     src = os.path.join(root, f)
                     if not stat.S_ISREG(os.lstat(src).st_mode): continue
-                    dest = os.path.join(x["folder"], os.path.relpath(src, up))
-                    os.makedirs(os.path.dirname(dest), exist_ok=True); shutil.copy2(src, dest)
+                    rel = os.path.relpath(src, up); dest = os.path.join(x["folder"], rel)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    if os.path.isfile(dest):
+                        keep = f"{bundle}/{key}.replaced/{rel}"; os.makedirs(os.path.dirname(keep), exist_ok=True); shutil.copy2(dest, keep)
+                    shutil.copy2(src, dest)
             if x["gone"]: warn(f"{x['folder']}: {x['gone']} deleted file(s) were not deleted in the real folder")
-            shutil.rmtree(x["dir"], ignore_errors=True)
-        print(f"recovered {n} file(s)"); return
+            os.makedirs(bundle, exist_ok=True); os.rename(x["dir"], f"{bundle}/{key}")
+        print(f"recovered {n} file(s)"); print(f"undo within {UNDO_MINUTES} minutes: winecask dir {name} undo"); return
     if not confirm(f"discard the saved changes of {len(found)} program folder(s) of {name}?", o.get("--yes")): die("not deleted")
     for x in found: shutil.rmtree(x["dir"], ignore_errors=True)
     print(f"forgot {len(found)} program folder(s)")
@@ -514,6 +598,7 @@ def cmd_reset(a):
     if not confirm(f"delete everything in {tilde(private_home(name))} and the saved changes in program folders?", o.get("--yes")): die("not deleted")
     shutil.rmtree(private_home(name), ignore_errors=True)
     shutil.rmtree(overlay_root(name), ignore_errors=True)
+    shutil.rmtree(undo_root(name), ignore_errors=True)
 
 
 def cmd_remove(a):
