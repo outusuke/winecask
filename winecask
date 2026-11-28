@@ -2027,12 +2027,13 @@ def gui_load():
             wine, launch = self.group(sets, "Wine", "Used on every run (winecask run has flags for a single run)"), self.group(sets, "Start")
             self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
             self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
-            self.sync = Adw.ComboRow(title="Synchronization", subtitle="esync, fsync and off also keep /dev/ntsync out of the sandbox", model=Gtk.StringList.new(list(SYNC_MODES)))
-            self.sync.connect("notify::selected", self.on_sync); wine.add(self.sync)
             self.switch_rows(wine, ("dxvk", "vkd3d", "mangohud"))
+            adv = Adw.ExpanderRow(title="Advanced", subtitle="Synchronization and Wine debug output"); wine.add(adv)
+            self.sync = Adw.ComboRow(title="Synchronization", subtitle="esync, fsync and off also keep /dev/ntsync out of the sandbox", model=Gtk.StringList.new(list(SYNC_MODES)))
+            self.sync.connect("notify::selected", self.on_sync); adv.add_row(self.sync)
             self.texts = {}
             for key, title in GUI_RUN_TEXTS:
-                r = Adw.EntryRow(title=title, show_apply_button=True); r.connect("apply", self.on_text, key); (wine if key == "winedebug" else launch).add(r); self.texts[key] = r
+                r = Adw.EntryRow(title=title, show_apply_button=True); r.connect("apply", self.on_text, key); (adv.add_row if key == "winedebug" else launch.add)(r); self.texts[key] = r
             self.env_group = self.collapsed(sets, "Environment variables", "NAME=value, for every run of this prefix")
             self.env_rows = []
             self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add_row(self.env_add)
