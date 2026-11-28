@@ -1,7 +1,7 @@
 #| 87_gui: GTK4 / libadwaita window over the same commands. gi is imported only when 'winecask gui' runs; slow jobs run as winecask child processes.
 #| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
 
-GUI_TOOLS = (("winecfg", "Wine settings"), ("explorer", "File explorer"), ("regedit", "Registry editor"), ("taskmgr", "Task manager"), ("control", "Control panel"), ("cmd", "Command prompt"), ("notepad", "Notepad"), ("wordpad", "WordPad"))
+GUI_TOOLS = (("winecfg", "Wine settings"), ("explorer", "File explorer"), ("regedit", "Registry editor"), ("taskmgr", "Task manager"), ("control", "Control panel"), ("start cmd", "Command prompt"), ("notepad", "Notepad"), ("wordpad", "WordPad"))
 GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline; installers never get it"),
                 ("dir", "Start programs in their own folder", "Saves there go to this prefix and the originals are never changed; a program can read its whole folder (Open With uses it too)"),
                 ("gpu", "GPU", "Direct rendering (OpenGL, Vulkan)"), ("sound", "Sound", "PipeWire / PulseAudio"),
@@ -213,7 +213,7 @@ def gui_load():
             self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
             self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
             g = self.group(progs, "Tools", "Wine's own programs, run inside this prefix")
-            for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, c))
+            for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, *c.split()))
 
             self.action_row(g, "Uninstall a program", "Programs installed in this prefix, with their own uninstallers; offline", "Choose…", self.uninstall_dialog)
 

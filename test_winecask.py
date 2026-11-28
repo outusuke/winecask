@@ -1511,6 +1511,18 @@ class Gui(unittest.TestCase):
         finally: w.job = real
         self.assertEqual(seen, [("runner", "add", "kron4ek:wine-11.22-staging-amd64.tar.xz"), ("runner", "add", "https://h/w.tar.xz")])
 
+    def test_14_command_prompt_opens_its_own_window(self):
+        w = self.win; self.select("gui1"); seen = []; real = w.job; w.job = lambda *a, **k: seen.append(a)
+        def find(wd):
+            while wd:
+                if isinstance(wd, S.Adw.ActionRow) and wd.get_title() == "Command prompt": return wd
+                sub = find(wd.get_first_child())
+                if sub: return sub
+                wd = wd.get_next_sibling()
+        try: find(w).button.emit("clicked")
+        finally: w.job = real
+        self.assertEqual(seen, [("run", "gui1", "start", "cmd")])
+
     def test_14_saved_files_are_announced_while_the_job_runs(self):
         w = self.win; self.select("gui1"); calls = []; real, argv, poll = w.toast, S.gui_argv, S.LIVE_POLL
         w.toast = lambda text, button=None, then=None: calls.append(text); S.gui_argv = lambda *a: ["sleep", "3"]; S.LIVE_POLL = 1
