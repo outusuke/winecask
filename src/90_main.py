@@ -17,7 +17,8 @@ winecask shell [--profile P] NAME                a shell inside the sandbox, to 
 winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
 winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
-winecask runner list | add ARCHIVE [NAME]        Wine builds under ~/.local/share/winecask/runners
+winecask runner list | available [SOURCE]       Wine builds under ~/.local/share/winecask/runners; available lists downloads (kron4ek, ge-proton, owner/repo)
+winecask runner add ARCHIVE|URL|SOURCE:FILE [NAME]   unpack a Wine build; a link or SOURCE:FILE is downloaded first
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 

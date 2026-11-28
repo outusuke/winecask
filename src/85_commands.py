@@ -517,5 +517,10 @@ def cmd_runner(a):
     if a[:1] == ["list"] or not a:
         rn = list_runners()
         print("\n".join(rn) if rn else "no runners: winecask runner add wine-X.tar.xz [NAME]")
-    elif a[0] == "add" and 2 <= len(a) <= 3: print(runner_add(a[1], a[2] if len(a) == 3 else None))
-    else: die("usage: winecask runner list | winecask runner add ARCHIVE [NAME]")
+    elif a[0] == "add" and 2 <= len(a) <= 3:
+        link = "://" in a[1] or (":" in a[1] and not os.path.exists(a[1]))
+        print((runner_fetch if link else runner_add)(a[1], a[2] if len(a) == 3 else None))
+    elif a[0] == "available" and len(a) <= 2:
+        for s in a[1:] or RUNNER_SOURCES:
+            for r in runner_releases(s): print(f"{s}:{r['name']:<54} {r['size'] >> 20:>5} MiB  {r['tag']}")
+    else: die("usage: winecask runner list | available [SOURCE] | add ARCHIVE|URL|SOURCE:FILE [NAME]")

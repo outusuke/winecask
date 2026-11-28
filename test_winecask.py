@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Tests for winecask. They never start Wine. The "Live" tests make a real bubblewrap sandbox and skip themselves where that is not possible (or as root).
-import importlib.machinery, importlib.util, io, os, re, shutil, signal, struct, subprocess, tarfile, tempfile, time, unittest
+import hashlib, importlib.machinery, importlib.util, io, json, os, re, shutil, signal, struct, subprocess, tarfile, tempfile, time, unittest, urllib.error, urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -441,6 +441,83 @@ class Runners(unittest.TestCase):
     def test_not_wine(self):
         code, _, err = quiet(S.runner_add, self.make_tar([("x/readme", b"hi", "file")], "nowine.tar.xz"), "nowine")
         self.assertEqual(code, 1); self.assertIn("no bin/wine", err); self.assertEqual([f for f in os.listdir(S.RUNNERS) if f.startswith(".unpack")], [])
+
+
+class FakeResp:
+    def __init__(self, data): self.b = io.BytesIO(data); self.headers = {"Content-Length": str(len(data))}
+    def read(self, n=-1): return self.b.read(n)
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+
+
+class FakeOpener:
+    def __init__(self, routes): self.routes, self.seen = routes, []
+    def open(self, req, timeout=None): self.seen.append(req.full_url); return FakeResp(self.routes[req.full_url])
+
+
+class RunnerDownload(unittest.TestCase):
+    make_tar = Runners.make_tar
+
+    API = "https://api.github.com/repos/Kron4ek/Wine-Builds/releases?per_page=6"
+    URL = "https://github.com/Kron4ek/Wine-Builds/releases/download/11.0/wine-11.0-amd64.tar.xz"
+
+    def setUp(self):
+        shutil.rmtree(S.RUNNERS, ignore_errors=True)
+        tar = self.make_tar([("wine-11.0-amd64/bin/wine", b"#!/bin/sh\n", "file")], "src.tar.xz")
+        with open(tar, "rb") as f: self.data = f.read()
+        self.sha = hashlib.sha256(self.data).hexdigest()
+
+    def opener(self, sha=None):
+        rel = [{"tag_name": "11.0", "assets": [{"name": "wine-11.0-amd64.tar.xz", "size": len(self.data), "browser_download_url": self.URL, "digest": f"sha256:{sha or self.sha}"},
+                                               {"name": "notes.zip", "browser_download_url": "https://x/notes.zip"}]}]
+        return FakeOpener({self.API: json.dumps(rel).encode(), self.URL: self.data})
+
+    def tmp_files(self): return [f for f in os.listdir(S.RUNNERS) if f.startswith(".")] if os.path.isdir(S.RUNNERS) else []
+
+    def test_releases_keep_archives_and_checksums(self):
+        r = S.runner_releases("kron4ek", self.opener())
+        self.assertEqual([(x["name"], x["tag"], x["sha256"]) for x in r], [("wine-11.0-amd64.tar.xz", "11.0", self.sha)])
+        self.assertEqual(quiet(S.runner_releases, "bad source!")[0], 1)
+
+    def test_fetch_by_source_verifies_and_installs(self):
+        code, out, _ = quiet(lambda: self.assertEqual(S.runner_fetch("kron4ek:wine-11.0-amd64.tar.xz", opener=self.opener()), f"{S.RUNNERS}/wine-11.0-amd64"))
+        self.assertIn("checksum will be checked", out); self.assertTrue(S.wine_in(f"{S.RUNNERS}/wine-11.0-amd64")); self.assertEqual(self.tmp_files(), [])
+
+    def test_wrong_checksum_installs_nothing(self):
+        code, _, err = quiet(S.runner_fetch, "kron4ek:wine-11.0-amd64.tar.xz", None, self.opener(sha="0" * 64))
+        self.assertEqual(code, 1); self.assertIn("checksum", err); self.assertEqual(S.list_runners(), []); self.assertEqual(self.tmp_files(), [])
+
+    def test_link_without_checksum_says_so(self):
+        o = self.opener(); code, out, _ = quiet(lambda: S.runner_fetch(self.URL, "mine", o))
+        self.assertIn("not verified", out); self.assertEqual(S.list_runners(), ["mine"]); self.assertEqual(o.seen, [self.URL])
+
+    def test_refusals_make_no_request(self):
+        o = self.opener()
+        for spec, word in (("http://x/w.tar.xz", "https"), ("https://x/w.zip", "archive"), ("kron4ek:nope.tar.xz", "not among")):
+            code, _, err = quiet(S.runner_fetch, spec, None, o); self.assertEqual(code, 1, spec); self.assertIn(word, err)
+        quiet(S.runner_fetch, self.URL, "dup", o); n = len(o.seen)
+        code, _, err = quiet(S.runner_fetch, self.URL, "dup", o); self.assertEqual((code, len(o.seen)), (1, n)); self.assertIn("exists", err)
+
+    def test_too_large_is_stopped(self):
+        old = S.RUNNER_MAX_BYTES; S.RUNNER_MAX_BYTES = 10; self.addCleanup(setattr, S, "RUNNER_MAX_BYTES", old)
+        code, _, err = quiet(S.runner_fetch, self.URL, "big", self.opener()); self.assertEqual(code, 1); self.assertIn("refusing", err)
+        self.assertEqual(S.list_runners(), []); self.assertEqual(self.tmp_files(), [])
+
+    def test_redirects_must_stay_on_https(self):
+        h = S.HttpsOnly(); req = urllib.request.Request("https://x/a")
+        with self.assertRaises(urllib.error.URLError): h.redirect_request(req, None, 302, "Found", {}, "http://evil/a")
+
+    def test_proton_layout_is_found(self):
+        w = fake_runner(f"{S.RUNNERS}/proton-1/files"); self.assertEqual(S.wine_in(f"{S.RUNNERS}/proton-1"), w)
+        self.assertEqual(S.resolve_runner("proton-1"), (w, f"{S.RUNNERS}/proton-1/files")); self.assertIn("proton-1", S.list_runners())
+
+    def test_command_lists_and_dispatches(self):
+        old = S.runner_releases, S.runner_fetch; self.addCleanup(lambda: (setattr(S, "runner_releases", old[0]), setattr(S, "runner_fetch", old[1])))
+        S.runner_releases = lambda s, opener=None: [{"tag": "11.0", "name": "w.tar.xz", "size": 5 << 20, "url": "u", "sha256": None}]
+        out = quiet(S.cmd_runner, ["available", "kron4ek"])[1]; self.assertIn("kron4ek:w.tar.xz", out); self.assertIn("5 MiB", out)
+        got = []; S.runner_fetch = lambda spec, name=None: got.append((spec, name)) or "/r/x"
+        quiet(S.cmd_runner, ["add", "kron4ek:w.tar.xz", "n"]); quiet(S.cmd_runner, ["add", "https://h/w.tar.xz"])
+        self.assertEqual(got, [("kron4ek:w.tar.xz", "n"), ("https://h/w.tar.xz", None)])
 
 
 class Commands(unittest.TestCase):
@@ -1272,6 +1349,30 @@ class Gui(unittest.TestCase):
         self.assertEqual(calls, [("stop", "--all"), ("stop", "--pid", "4242")])
         w.show_runs([]); self.assertFalse(w.stop_all.get_visible()); self.assertFalse(w.run_group.get_visible()); self.assertEqual(w.run_rows, {}); self.assertNotIn("running", w.prefix_rows["gui1"].get_subtitle())
         self.assertIsNotNone(w.lookup_action("doctor"))
+
+    def test_15_wine_build_row_lists_and_sets_the_runner(self):
+        w = self.win; fake_runner(f"{S.RUNNERS}/gb-1"); self.select("gui1"); self.assertEqual(w.runner_row.get_selected(), 0)
+        w.reload_runners(); self.assertIn("gb-1", w.runner_values)
+        w.runner_row.set_selected(w.runner_values.index("gb-1")); self.assertEqual(S.load_conf("gui1")["runner"], "gb-1")
+        self.select("gui2"); self.assertEqual(w.runner_row.get_selected(), 0); self.select("gui1"); self.assertEqual(w.runner_row.get_selected(), w.runner_values.index("gb-1"))
+        w.runner_row.set_selected(0); self.assertEqual(S.load_conf("gui1")["runner"], "")
+        c = S.load_conf("gui1"); S.set_value(c, "runner", "/opt/mywine"); S.save_conf("gui1", c); self.select("gui2"); self.select("gui1")
+        self.assertEqual(w.runner_values[w.runner_row.get_selected()], "/opt/mywine")
+
+    def test_17_system_wine_is_the_first_choice_and_says_what_it_is(self):
+        old = os.environ["PATH"]; self.addCleanup(os.environ.__setitem__, "PATH", old)
+        w = fake_runner(f"{TMP}/sysbin"); os.environ["PATH"] = f"{os.path.dirname(w)}:{old}"
+        labels, values, sel = S.runner_choices(""); self.assertEqual((labels[0], values[0], sel), (f"System Wine ({S.tilde(w)})", "", 0))
+        self.assertEqual(S.runner_choices(w)[2], 0); self.assertEqual(S.runner_choices(w)[1], values)
+        self.assertEqual(S.runner_status(w), f"Using {S.tilde(w)}"); self.assertIn("not found", S.runner_status("/nowhere/wine"))
+        os.environ["PATH"] = "/nonexistent"; self.assertEqual(S.runner_choices("")[0][0], "System Wine (not found)")
+
+    def test_16_wine_build_downloads_go_through_the_command(self):
+        w = self.win; self.select("gui1"); seen = []; real = w.job; w.job = lambda *a, **k: seen.append(a)
+        try:
+            w.runner_answer("list", ""); w.runner_answer("go", "kron4ek:w.tar.xz"); w.runner_answer("go", ""); w.runner_answer("cancel", "x")
+        finally: w.job = real
+        self.assertEqual(seen, [("runner", "available"), ("runner", "add", "kron4ek:w.tar.xz")])
 
     def test_14_saved_files_are_announced_while_the_job_runs(self):
         w = self.win; self.select("gui1"); calls = []; real, argv, poll = w.toast, S.gui_argv, S.LIVE_POLL

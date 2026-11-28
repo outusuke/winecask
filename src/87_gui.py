@@ -18,6 +18,21 @@ GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", No
             ("VKD3D-Proton", "Direct3D 12 over Vulkan (needs a Vulkan GPU); turns its option on", "vkd3d", "vkd3d"))
 GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must be in the prefix (winetricks dxvk)"),
                     ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"))
+def runner_choices(current):
+    """-> (labels, values, selected index) of the Wine build list: System Wine first, installed builds, then a custom setting that is neither."""
+    system, names = resolve_runner("")[0], list_runners()
+    same = bool(current and system and os.path.realpath(resolve_runner(current)[0] or "") == os.path.realpath(system))
+    custom = [current] if current and not same and current not in names else []
+    labels = [f"System Wine ({tilde(system)})" if system else "System Wine (not found)"] + names + [f"Custom: {tilde(c)}" for c in custom]
+    values = [""] + names + custom
+    return labels, values, 0 if not current or same else values.index(current)
+
+
+def runner_status(current):
+    wine = resolve_runner(current)[0]
+    return f"Using {tilde(wine)}" if wine else "Wine not found: install Wine on this computer, or add or download a build below"
+
+
 def dir_choice_text(overlay):
     return "Start in the program's folder (saves there go to this prefix; the original is never changed)" if overlay else "Start in the program's folder (shared read-only: saves there fail, bubblewrap 0.11 is needed)"
 
@@ -162,6 +177,12 @@ def gui_load():
             self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
             self.action_row(g, "Winetricks window", "Pick runtimes and fonts from a list", "Open", lambda: self.job("tricks", self.cur, then=self.mark_deps))
 
+            build = self.group(sets, "Wine build", "Builds you add live under ~/.local/share/winecask/runners")
+            self.runner_values = [""]
+            self.runner_row = Adw.ComboRow(title="Wine to use", subtitle="Wine from your system, or a build you added", model=Gtk.StringList.new(["System Wine"]))
+            self.runner_row.connect("notify::selected", self.on_runner); build.add(self.runner_row)
+            self.action_row(build, "Add a build from a file", "A Wine build archive (.tar.xz, .tar.gz, .tar.bz2) you downloaded; it appears in the list above", "Choose…", self.pick_runner)
+            self.action_row(build, "Download a build", "From a link, or kron4ek:FILE / ge-proton:FILE; uses the network", "Download…", self.download_runner)
             wine, launch = self.group(sets, "Wine", "Used on every run (winecask run has flags for a single run)"), self.group(sets, "Start")
             self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
             self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
@@ -219,7 +240,7 @@ def gui_load():
                 self.sync.set_selected(SYNC_MODES.index(cfg["sync"]))
                 self.winver.set_selected(WINVERS.index(cfg["winver"]) + 1 if cfg["winver"] else 0)
                 for k, r in self.texts.items(): r.set_text(cfg[k])
-                self.fill_env(cfg); self.fill_programs(cfg); self.fill_folders(cfg); self.mark_deps(); self.fill_running()
+                self.fill_runners(cfg["runner"]); self.fill_env(cfg); self.fill_programs(cfg); self.fill_folders(cfg); self.mark_deps(); self.fill_running()
                 self.menu.set_active(os.path.exists(os.path.join(desktop_dir(), f"winecask-{self.cur}.desktop")))
                 self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {cfg['runner'] or '(PATH)'}")
             finally: self.loading = False
@@ -235,6 +256,43 @@ def gui_load():
         def on_display(self, row, _p): self.set_conf("display", GUI_DISPLAYS[row.get_selected()])
 
         def on_sync(self, row, _p): self.set_conf("sync", SYNC_MODES[row.get_selected()])
+        def on_runner(self, row, _p):
+            if self.loading or not self.cur: return
+            i = row.get_selected(); v = self.runner_values[i] if i < len(self.runner_values) else ""
+            self.set_conf("runner", v); row.set_subtitle(runner_status(v)); self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {v or '(PATH)'}")
+
+        def fill_runners(self, current):
+            labels, self.runner_values, sel = runner_choices(current)
+            self.runner_row.set_model(Gtk.StringList.new(labels)); self.runner_row.set_selected(sel)
+            self.runner_row.set_subtitle(runner_status(current))
+
+        def reload_runners(self):
+            if not self.cur: return
+            self.loading = True
+            try: self.fill_runners(load_conf(self.cur)["runner"])
+            finally: self.loading = False
+
+        def pick_runner(self):
+            f = Gtk.FileFilter(name="Wine builds")
+            for s in ("tar.xz", "tar.gz", "tar.bz2", "tgz", "txz"): f.add_suffix(s)
+            fs = Gio.ListStore.new(Gtk.FileFilter); fs.append(f)
+            def done(dl, res):
+                try: gf = dl.open_finish(res)
+                except GLib.Error: return
+                if gf.get_path(): self.job("runner", "add", gf.get_path(), then=self.reload_runners)
+            Gtk.FileDialog(title="Choose a Wine build archive", filters=fs).open(self, None, done)
+
+        def download_runner(self):
+            d = Adw.AlertDialog(heading="Download a Wine build?", body="Enter an https:// link to a .tar.xz or .tar.gz archive, or SOURCE:FILE (kron4ek, ge-proton). It is downloaded on this computer, outside the sandbox. The checksum is checked only when the source publishes one. 'Show available' lists the files in Output.")
+            e = Gtk.Entry(placeholder_text="https://… or kron4ek:wine-….tar.xz", activates_default=True); d.set_extra_child(e)
+            d.add_response("cancel", "Cancel"); d.add_response("list", "Show available"); d.add_response("go", "Download")
+            d.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED); d.set_default_response("go"); d.set_close_response("cancel")
+            d.choose(self, None, lambda dl, res: self.runner_answer(dl.choose_finish(res), e.get_text().strip()))
+
+        def runner_answer(self, response, text):
+            if response == "list": self.job("runner", "available")
+            elif response == "go" and text: self.job("runner", "add", text, then=self.reload_runners)
+
         def on_winver(self, row, _p): self.set_conf("winver", "" if row.get_selected() == 0 else WINVERS[row.get_selected() - 1])
         def on_text(self, row, key): self.set_conf(key, row.get_text().strip())
 

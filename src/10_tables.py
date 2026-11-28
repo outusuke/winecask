@@ -96,6 +96,12 @@ SETTINGS_HELP = {
 
 LIVE_POLL = 5                    # seconds between looks at the saved changes of a running program
 
+# Wine builds you can download: short name -> GitHub owner/repo (any other owner/repo works too).
+RUNNER_SOURCES = {"kron4ek": "Kron4ek/Wine-Builds", "ge-proton": "GloriousEggroll/proton-ge-custom"}
+RUNNER_RELEASES = 6
+RUNNER_MAX_BYTES = 3 << 30
+RUNNER_ARCHIVE_RE = r"\.(tar\.(xz|gz|bz2)|tgz|txz|tbz2?)$"
+
 # Fonts: what "copy host fonts" copies into a prefix, and where it looks.
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
 FONT_EXTS = (".ttf", ".otf", ".ttc")

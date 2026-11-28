@@ -2,9 +2,10 @@
 #| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
 
 def wine_in(folder):
-    for n in ("wine", "wine64"):
-        p = f"{folder}/bin/{n}"
-        if os.path.isfile(p) and os.access(p, os.X_OK): return p
+    for sub in ("bin", "files/bin"):
+        for n in ("wine", "wine64"):
+            p = f"{folder}/{sub}/{n}"
+            if os.path.isfile(p) and os.access(p, os.X_OK): return p
     return None
 
 
@@ -52,11 +53,15 @@ def member_ok(m):
     return m.isreg() or m.isdir()
 
 
+def archive_name(filename):
+    base = re.sub(r"\.(tar(\.[A-Za-z0-9]+)?|tgz|txz|tbz2?)$", "", os.path.basename(filename), flags=re.I)
+    return re.sub(r"[^A-Za-z0-9._-]", "-", base).strip("-._") or "wine"
+
+
 def runner_add(archive, name=None):
     """Unpack a Wine build (wine-*.tar.xz, GE-Proton style folders with bin/wine) to RUNNERS/NAME. Nothing in it is run."""
     if not os.path.isfile(archive): die(f"no such file: {archive}")
-    base = re.sub(r"\.(tar(\.[A-Za-z0-9]+)?|tgz|txz|tbz2?)$", "", os.path.basename(archive), flags=re.I)
-    name = check_name(name or re.sub(r"[^A-Za-z0-9._-]", "-", base).strip("-._") or "wine")
+    name = check_name(name or archive_name(archive))
     dest = f"{RUNNERS}/{name}"
     if os.path.lexists(dest): die(f"runner '{name}' exists; give another name")
     os.makedirs(RUNNERS, exist_ok=True)
@@ -78,3 +83,71 @@ def runner_add(archive, name=None):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return dest
+
+
+class HttpsOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"): raise urllib.error.URLError(f"refusing a redirect to {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def https_open(url, opener=None):
+    if not url.lower().startswith("https://"): die("only https:// links are downloaded")
+    req = urllib.request.Request(url, headers={"User-Agent": f"winecask/{VERSION}"})
+    return (opener or urllib.request.build_opener(HttpsOnly)).open(req, timeout=30)
+
+
+def runner_releases(source, opener=None):
+    """Archives of the latest releases of a source (a name of RUNNER_SOURCES or owner/repo): [{tag, name, size, url, sha256 or None}]."""
+    repo = RUNNER_SOURCES.get(source, source)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo): die(f"'{source}' is not a source; one of {', '.join(RUNNER_SOURCES)}, or owner/repo")
+    try:
+        with https_open(f"https://api.github.com/repos/{repo}/releases?per_page={RUNNER_RELEASES}", opener) as r: data = json.load(r)
+    except (OSError, ValueError) as e:
+        die(f"can't list {repo}: {e}" + ("; GitHub may be limiting requests, try again later" if getattr(e, "code", 0) == 403 else ""))
+    out = []
+    for rel in data:
+        for a in rel.get("assets", []):
+            d = a.get("digest") or ""
+            if re.search(RUNNER_ARCHIVE_RE, a.get("name", ""), re.I):
+                out.append({"tag": rel.get("tag_name", ""), "name": a["name"], "size": a.get("size", 0), "url": a["browser_download_url"], "sha256": d[7:] if d.startswith("sha256:") else None})
+    return out
+
+
+def runner_fetch(spec, name=None, opener=None):
+    """Download a Wine build (an https link, or SOURCE:FILE as 'winecask runner available' prints it) and unpack it like runner_add. Runs on the host, outside the sandbox."""
+    sha = None
+    if "://" in spec:
+        url, fname = spec, os.path.basename(urllib.parse.urlparse(spec).path)
+    else:
+        src, _, fname = spec.partition(":")
+        hit = [a for a in runner_releases(src, opener) if a["name"] == fname]
+        if not hit: die(f"{fname} is not among the latest releases of {src} (winecask runner available {src})")
+        url, sha = hit[0]["url"], hit[0]["sha256"]
+    if not re.search(RUNNER_ARCHIVE_RE, fname, re.I): die("that link is not a .tar.xz, .tar.gz or .tar.bz2 archive")
+    name = check_name(name or archive_name(fname))
+    if os.path.lexists(f"{RUNNERS}/{name}"): die(f"runner '{name}' exists; give another name")
+    print(f"downloading {url}\n" + ("the checksum will be checked" if sha else "no checksum is published for it: the download is not verified"), flush=True)
+    os.makedirs(RUNNERS, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=RUNNERS, prefix=".dl.")
+    try:
+        h, n, step = hashlib.sha256(), 0, 0
+        with os.fdopen(fd, "wb") as f:
+            try:
+                with https_open(url, opener) as r:
+                    total = int(r.headers.get("Content-Length") or 0)
+                    if total > RUNNER_MAX_BYTES: die(f"the download is {total >> 20} MiB; refusing more than {RUNNER_MAX_BYTES >> 20} MiB")
+                    while True:
+                        b = r.read(1 << 20)
+                        if not b: break
+                        n += len(b)
+                        if n > RUNNER_MAX_BYTES: die("the download is too large, stopped")
+                        f.write(b); h.update(b)
+                        if total and n * 10 // total > step: step = n * 10 // total; print(f"{step * 10}%", flush=True)
+            except OSError as e:
+                die(f"download failed: {e}")
+        if sha and h.hexdigest() != sha: die("the download does not match its published checksum; nothing was installed")
+        return runner_add(tmp, name)
+    finally:
+        try: os.unlink(tmp)
+        except OSError: pass
