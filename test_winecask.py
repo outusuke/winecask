@@ -431,6 +431,18 @@ class Runners(unittest.TestCase):
         self.assertEqual(S.resolve_runner("ge-1"), (w, f"{S.RUNNERS}/ge-1")); self.assertEqual(S.resolve_runner(f"{S.RUNNERS}/ge-1")[0], w)
         self.assertEqual(S.resolve_runner(w), (w, f"{S.RUNNERS}/ge-1")); self.assertEqual(S.resolve_runner("nope"), (None, None)); self.assertIn("ge-1", S.list_runners())
 
+    def test_remove(self):
+        fake_runner(f"{S.RUNNERS}/rm-1"); fake_runner(f"{S.RUNNERS}/rm-2")
+        quiet(S.cmd_create, ["--runner", "rm-1", "--no-init", "rmu1"]); quiet(S.cmd_create, ["--runner", f"{S.RUNNERS}/rm-1/bin/wine", "--no-init", "rmu2"]); quiet(S.cmd_create, ["--no-init", "rmu3"])
+        self.assertEqual(S.runner_users("rm-1"), ["rmu1", "rmu2"]); self.assertEqual(S.runner_users("rm-2"), [])
+        code, _, err = quiet(S.cmd_runner, ["remove", "--yes", "rm-1"]); self.assertEqual(code, 1); self.assertIn("rmu1, rmu2", err); self.assertIn("rm-1", S.list_runners())
+        code, out, _ = quiet(S.cmd_runner, ["remove", "--yes", "rm-2"]); self.assertEqual(code, 0); self.assertIn("removed runner rm-2", out); self.assertNotIn("rm-2", S.list_runners()); self.assertFalse(os.path.lexists(f"{S.RUNNERS}/rm-2"))
+        quiet(S.cmd_set, ["rmu1", "runner", ""]); quiet(S.cmd_set, ["rmu2", "runner", ""]); self.assertEqual(S.runner_users("rm-1"), [])
+        self.addCleanup(S.__dict__.pop, "input", None); S.input = lambda _q: "n"
+        self.assertEqual(quiet(S.cmd_runner, ["remove", "rm-1"])[0], 1); self.assertIn("rm-1", S.list_runners())
+        for bad in (["remove"], ["remove", "nope"], ["remove", "../x"], ["remove", "a", "b"]): self.assertEqual(quiet(S.cmd_runner, bad)[0], 1, bad)
+        self.assertEqual(quiet(S.cmd_runner, ["remove", "--yes", "rm-1"])[0], 0); self.assertEqual(S.list_runners().count("rm-1"), 0)
+
     def test_system_wine_is_not_shared(self):
         w = fake_runner(tempfile.mkdtemp(prefix="sysw."))
         self.assertEqual(S.resolve_runner(w), (w, None))
@@ -1515,6 +1527,17 @@ class Gui(unittest.TestCase):
         w.runner_row.set_selected(0); self.assertEqual(S.load_conf("gui1")["runner"], "")
         c = S.load_conf("gui1"); S.set_value(c, "runner", "/opt/mywine"); S.save_conf("gui1", c); self.select("gui2"); self.select("gui1")
         self.assertEqual(w.runner_values[w.runner_row.get_selected()], "/opt/mywine")
+
+    def test_15_wine_build_remove_refuses_a_build_in_use(self):
+        w = self.win; self.select("gui1"); fake_runner(f"{S.RUNNERS}/rb-1"); fake_runner(f"{S.RUNNERS}/rb-2")
+        seen, told = [], []; real, real_toast = w.job, w.toast; w.job = lambda *a, **k: seen.append(a); w.toast = lambda t, *a, **k: told.append(t)
+        c = S.load_conf("gui1"); S.set_value(c, "runner", "rb-1"); S.save_conf("gui1", c)
+        try:
+            w.remove_runner_named("rb-1"); self.assertIsNone(w.get_visible_dialog()); w.remove_runner_named("rb-2")
+            d = w.get_visible_dialog(); self.assertEqual(d.get_heading(), "Remove rb-2?"); d.force_close()
+        finally: w.job, w.toast = real, real_toast
+        self.assertEqual(seen, []); self.assertEqual(len(told), 1); self.assertIn("gui1", told[0])
+        c = S.load_conf("gui1"); S.set_value(c, "runner", ""); S.save_conf("gui1", c)
 
     def test_17_system_wine_is_the_first_choice_and_says_what_it_is(self):
         old = os.environ["PATH"]; self.addCleanup(os.environ.__setitem__, "PATH", old)

@@ -277,6 +277,7 @@ def gui_load():
             self.runner_row.connect("notify::selected", self.on_runner); build.add(self.runner_row)
             self.action_row(build, "Add a build from a file", "A Wine build archive (.tar.xz, .tar.gz, .tar.bz2) you downloaded; it appears in the list above", "Choose…", self.pick_runner)
             self.action_row(build, "Download a build", "Pick one from a list (Kron4ek, GE-Proton) or paste a link; uses the network", "Download…", self.download_runner)
+            self.action_row(build, "Remove a build", "Delete a build you added or downloaded; refused while a prefix uses it", "Remove…", self.remove_runner)
             wine, launch = self.group(sets, "Wine", "Used on every run (winecask run has flags for a single run)"), self.group(sets, "Start")
             self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
             self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
@@ -373,6 +374,28 @@ def gui_load():
                 except GLib.Error: return
                 if gf.get_path(): self.job("runner", "add", gf.get_path(), then=self.reload_runners)
             Gtk.FileDialog(title="Choose a Wine build archive", filters=fs).open(self, None, done)
+
+        def remove_runner(self):
+            names = list_runners()
+            if not names: self.toast("No Wine builds to remove"); return
+            d = Adw.Dialog(title="Remove a Wine build", content_width=480)
+            tv = Adw.ToolbarView(); tv.add_top_bar(Adw.HeaderBar())
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=12, margin_bottom=12, margin_start=12, margin_end=12, valign=Gtk.Align.START)
+            for n in names:
+                r = Adw.ActionRow(title=n, subtitle=tilde(f"{RUNNERS}/{n}")); b = Gtk.Button(label="Remove…", valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda _b, n=n: self.remove_runner_named(n, d)); r.add_suffix(b); lst.append(r)
+            sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True); sc.set_child(lst); tv.set_content(sc); d.set_child(tv); d.present(self)
+
+        def remove_runner_named(self, name, dialog=None):
+            users = runner_users(name)
+            if users: self.toast(f"{name} is used by {', '.join(users)}; pick another Wine there first"); return
+            d = Adw.AlertDialog(heading=f"Remove {name}?", body=f"This deletes {tilde(RUNNERS)}/{name}. It cannot be undone.")
+            d.add_response("cancel", "Cancel"); d.add_response("go", "Remove"); d.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            def chosen(dl, res):
+                if dl.choose_finish(res) != "go": return
+                if dialog: dialog.close()
+                self.job("runner", "remove", "--yes", name, then=self.reload_runners)
+            d.choose(self, None, chosen)
 
         def build_runner_dialog(self):
             d = Adw.Dialog(title="Download a Wine build", content_width=560, content_height=640)
@@ -806,7 +829,7 @@ def gui_load():
                 if rows: self.doctor_dialog(rows)
                 elif again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
                 elif args[0] == "dir" and rc == 0: (report or (lambda lines: self.toast(dir_result_text(lines))))(seen)
-                else: self.toast(("Wine build added" if args[:2] == ("runner", "add") else f"{args[0]} finished") if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
+                else: self.toast({("runner", "add"): "Wine build added", ("runner", "remove"): "Wine build removed"}.get(args[:2], f"{args[0]} finished") if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
                 if (rc or any(a.startswith("--debug") for a in args)) and not rows: self.expander.set_expanded(True)
                 after = overlay_summary(n0) if before is not None else None
                 if after and after != before and n0 == self.cur and not live["told"]: saved_toast()

@@ -669,4 +669,16 @@ def cmd_runner(a):
                 if rest: raise
         if o.get("--json"): print(json.dumps(items))
         for r in [] if o.get("--json") else items: print(f"{r['source']}:{r['name']:<54} {r['size'] >> 20:>5} MiB  {r['tag']}")
-    else: die("usage: winecask runner list | available [--all] [--refresh] [--page N] [SOURCE] | add ARCHIVE|URL|SOURCE:FILE [NAME]")
+    elif a[0] == "remove":
+        o, rest = parse_args(a[1:], ("--yes",))
+        if len(rest) != 1: die("usage: winecask runner remove [--yes] NAME")
+        name = check_name(rest[0])
+        if name not in list_runners(): die(f"no runner '{name}' (winecask runner list)")
+        users = runner_users(name)
+        if users: die(f"runner '{name}' is used by {', '.join(users)}; change it first (winecask set NAME runner OTHER)")
+        if not confirm(f"delete the Wine build {tilde(RUNNERS)}/{name}?", o.get("--yes")): die("not deleted")
+        path = f"{RUNNERS}/{name}"
+        if os.path.islink(path): os.unlink(path)
+        else: shutil.rmtree(path)
+        print(f"removed runner {name}")
+    else: die("usage: winecask runner list | available [--all] [--refresh] [--page N] [SOURCE] | add ARCHIVE|URL|SOURCE:FILE [NAME] | remove [--yes] NAME")

@@ -15,6 +15,19 @@ def list_runners():
     return [n for n in names if not n.startswith(".") and wine_in(f"{RUNNERS}/{n}")]
 
 
+def runner_users(name):
+    """Prefixes whose runner setting points into the build RUNNERS/NAME."""
+    root = os.path.realpath(f"{RUNNERS}/{name}")
+    try: prefixes = sorted(f[:-5] for f in os.listdir(CONF) if f.endswith(".conf"))
+    except OSError: return []
+    users = []
+    for p in prefixes:
+        setting = parse_conf(conf_path(p))["runner"]
+        wine = resolve_runner(setting)[0] if setting else None
+        if wine and os.path.realpath(wine).startswith(root + "/"): users.append(p)
+    return users
+
+
 def resolve_runner(setting):
     """-> (wine binary, folder to share read-only or None). Empty setting = wine from PATH. A build under your home needs sharing, because the home is hidden."""
     if not setting:
