@@ -1296,6 +1296,33 @@ GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must b
 GUI_RUN_TEXTS = (("winedebug", "WINEDEBUG (empty: -all)"), ("workdir", "Start folder (/path or ~/folder)"), ("pre_launch", "Command to run in the sandbox before each run"))
 
 
+GUI_DLL_VERBS = (("vcruntime140", "vcrun2022"), ("msvcp140", "vcrun2022"), ("api-ms-win-crt", "vcrun2022"), ("msvcr120", "vcrun2013"), ("msvcp120", "vcrun2013"), ("msvcr110", "vcrun2012"),
+                 ("msvcp110", "vcrun2012"), ("msvcr100", "vcrun2010"), ("msvcp100", "vcrun2010"), ("msvcr90", "vcrun2008"), ("d3dx9_", "d3dx9"), ("d3dx10", "d3dx10"), ("d3dx11", "d3dx11_43"),
+                 ("d3dcompiler_47", "d3dcompiler_47"), ("mscoree", "dotnet48"))
+GUI_HINTS = ((r"Bad EXE format", "This looks like a 32-bit program: turn on '32-bit programs' (Sandbox tab)"),
+             (r"err:font|[Cc]ould not find font", "Font trouble: Components tab, 'Fonts from this computer'"),
+             (r"Read-only file system", "The program tried to write somewhere read-only: share that folder read and write (Sandbox tab, Folders)"),
+             (r"vkCreateInstance|VK_ERROR_INCOMPATIBLE_DRIVER|[Ff]ailed to (load|create) [Vv]ulkan|err:vulkan", "Vulkan is not working here: turn DXVK and VKD3D-Proton off (Settings tab); 'winecask doctor' checks the driver"),
+             (r"could not load kernel32|failed to open .*\\.wine", "The Wine prefix looks broken: Reset it (Settings tab, Danger)"))
+
+
+def gui_hints(text):
+    """What to try, from Wine's own error lines: [str]."""
+    out = []
+    for m in re.finditer(r"Library (\S+?)\.dll\b[^\n]*not found", text, re.I):
+        n = m.group(1).lower()
+        verb = next((v for p, v in GUI_DLL_VERBS if n.startswith(p)), None)
+        out.append(f"{m.group(1)}.dll is missing: " + (f"install {verb} (Components tab)" if verb else "the program or its installer has to provide it"))
+    out += [h for rx, h in GUI_HINTS if re.search(rx, text)]
+    return dedupe(out)[:6]
+
+
+def with_wine_errors(args):
+    """The arguments of a failed run or launch, again with Wine's error messages on; None when that would change nothing."""
+    if args[:1] not in (("run",), ("launch",)) or any(a.startswith("--debug") for a in args): return None
+    return (args[0], "--debug", "err+all") + tuple(args[1:])
+
+
 def gui_prefixes():
     try: return sorted(f[:-5] for f in os.listdir(CONF) if f.endswith(".conf"))
     except OSError: return []
@@ -1716,7 +1743,10 @@ def gui_load():
             d.open(self, None, done)
 
         # ---- jobs: run winecask itself, stream its output into the log
-        def toast(self, text): self.toasts.add_toast(Adw.Toast(title=text))
+        def toast(self, text, button=None, then=None):
+            t = Adw.Toast(title=text)
+            if button: t.set_button_label(button); t.connect("button-clicked", lambda _t: then())
+            self.toasts.add_toast(t)
 
         def log(self, text):
             buf = self.log_view.get_buffer(); buf.insert(buf.get_end_iter(), text)
@@ -1727,13 +1757,16 @@ def gui_load():
             try: p = Gio.Subprocess.new(gui_argv(*args), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
             except GLib.Error as e: self.toast(str(e)); return
             self.busy += 1; self.spinner.start()
-            out = Gio.DataInputStream.new(p.get_stdout_pipe())
+            out = Gio.DataInputStream.new(p.get_stdout_pipe()); seen = []
             def end(pr, res):
                 pr.wait_finish(res); self.busy -= 1
                 if not self.busy: self.spinner.stop()
                 rc = pr.get_exit_status()
                 if rc and args[0] == "run" and "--dir" not in args: self.log("hint: if the program can't find its own files, run it again with 'Start in the program's folder'\n")
-                self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
+                for h in gui_hints("\n".join(seen)) if args[0] in ("run", "launch", "install") else []: self.log(f"hint: {h}\n")
+                again = with_wine_errors(args) if rc else None
+                if again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
+                else: self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
                 if ok and rc == 0: ok()
                 if then: then()
                 self.poll()
@@ -1741,7 +1774,9 @@ def gui_load():
                 try: text, _n = stream.read_line_finish_utf8(res)
                 except GLib.Error: text = None
                 if text is None: p.wait_async(None, end); return
-                self.log(text + "\n"); stream.read_line_async(GLib.PRIORITY_DEFAULT, None, line)
+                self.log(text + "\n")
+                if len(seen) < 20000: seen.append(text)
+                stream.read_line_async(GLib.PRIORITY_DEFAULT, None, line)
             out.read_line_async(GLib.PRIORITY_DEFAULT, None, line)
 
     return Adw, Window

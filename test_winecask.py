@@ -564,6 +564,20 @@ class Commands(unittest.TestCase):
             self.assertIn("Other.ttf", quiet(S.cmd_fonts, ["ft"])[1])
         finally: S.FONT_DIRS = old
 
+    def test_gui_hints_from_wine_errors(self):
+        log = ('err:module:import_dll Library VCRUNTIME140.dll (which is needed by L"C:\\\\g\\\\a.exe") not found\nerr:module:import_dll Library d3dx9_43.dll (which is needed by L"x") not found\n'
+               'err:module:import_dll Library Foo.dll (which is needed by L"x") not found\nerr:module:import_dll Library VCRUNTIME140.dll (which is needed by L"y") not found\nwine: Bad EXE format for z.exe\n')
+        h = S.gui_hints(log)
+        self.assertEqual(h[:3], ["VCRUNTIME140.dll is missing: install vcrun2022 (Components tab)", "d3dx9_43.dll is missing: install d3dx9 (Components tab)", "Foo.dll is missing: the program or its installer has to provide it"])
+        self.assertEqual(len(h), 4); self.assertIn("32-bit", h[3])
+        self.assertEqual(S.gui_hints("fixme:ntdll:something\nall fine"), [])
+        self.assertIn("Vulkan", S.gui_hints("err:vulkan:wine_vk_init failed")[0]); self.assertIn("Reset", S.gui_hints("wine: could not load kernel32.dll, status c0000135")[0])
+
+    def test_gui_retry_with_wine_errors(self):
+        self.assertEqual(S.with_wine_errors(("run", "--net", "p", "a.exe")), ("run", "--debug", "err+all", "--net", "p", "a.exe"))
+        self.assertEqual(S.with_wine_errors(("launch", "p", "g")), ("launch", "--debug", "err+all", "p", "g"))
+        for a in (("run", "--debug", "-all", "p", "a.exe"), ("run", "--debug=err+all", "p", "a"), ("install", "p", "s.exe"), ("tricks", "p"), ()): self.assertIsNone(S.with_wine_errors(a), a)
+
     def test_unknown_prefix_and_bad_name(self):
         self.assertEqual(quiet(S.cmd_run, ["--dry-run", "nope", "winecfg"])[0], 1); self.assertEqual(quiet(S.cmd_run, ["../x", "winecfg"])[0], 1)
 
@@ -1106,6 +1120,19 @@ class Gui(unittest.TestCase):
         self.assertEqual(calls, [("stop", "--all"), ("stop", "--pid", "4242")])
         w.show_runs([]); self.assertFalse(w.stop_all.get_visible()); self.assertFalse(w.run_group.get_visible()); self.assertEqual(w.run_rows, {}); self.assertNotIn("running", w.prefix_rows["gui1"].get_subtitle())
         self.assertIsNotNone(w.lookup_action("doctor"))
+
+    def test_13_failed_run_offers_wine_errors(self):
+        w = self.win; self.select("gui1"); calls = []; real = w.toast
+        w.toast = lambda text, button=None, then=None: calls.append((text, button, then))
+        try:
+            done = []; w.job("run", "nope-none", "winecfg", then=lambda: done.append(1)); self.assertTrue(self.spin(lambda: done))
+            w.job("--version", then=lambda: done.append(2)); self.assertTrue(self.spin(lambda: len(done) == 2))
+        finally: w.toast = real
+        self.assertEqual(calls[0][1], "Show Wine errors"); self.assertIsNone(calls[1][1])
+        seen = []; real = w.job; w.job = lambda *a, **k: seen.append(a)
+        try: calls[0][2]()
+        finally: w.job = real
+        self.assertEqual(seen, [("run", "--debug", "err+all", "nope-none", "winecfg")])
 
 
 def iter_rows(lb):
