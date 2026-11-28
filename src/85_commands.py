@@ -364,6 +364,47 @@ def cmd_dir(a):
     print(f"forgot {len(found)} program folder(s)")
 
 
+UNINSTALL_KEY = re.compile(r"\[Software\\\\(?:Wow6432Node\\\\)?Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\(.+?)\](?: \d+)?$", re.I)
+REG_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"$')
+REG_DWORD = re.compile(r'"((?:[^"\\]|\\.)*)"=dword:([0-9a-fA-F]{8})$')
+
+
+def reg_unescape(s):
+    return re.sub(r"\\x([0-9a-fA-F]{4})|\\(.)", lambda m: chr(int(m[1], 16)) if m[1] else m[2], s)
+
+
+def installed_programs(name):
+    """[(key, name)] of the programs that registered an uninstaller in this prefix, by name. Reads the registry files; Wine is not started."""
+    found = {}
+    for f in ("system.reg", "user.reg"):
+        try:
+            with open(f"{private_home(name)}/.wine/{f}", errors="replace") as fh: lines = fh.read().splitlines()
+        except OSError: continue
+        cur = None
+        for line in lines:
+            m = UNINSTALL_KEY.match(line)
+            if m: cur = found.setdefault(reg_unescape(m[1]), {})
+            elif line.startswith("["): cur = None
+            elif cur is not None:
+                s, d = REG_STRING.match(line), REG_DWORD.match(line)
+                if s: cur[reg_unescape(s[1])] = reg_unescape(s[2])
+                elif d: cur[reg_unescape(d[1])] = int(d[2], 16)
+    return sorted(((k, v["DisplayName"]) for k, v in found.items() if v.get("DisplayName") and v.get("UninstallString") and not v.get("SystemComponent")), key=lambda x: (x[1].lower(), x[0]))
+
+
+def cmd_uninstall(a):
+    o, a = parse_args(a, ("--dry-run",))
+    if len(a) not in (1, 2): die("usage: winecask uninstall [--dry-run] NAME [KEY]   (no KEY lists what is installed: key, then name)")
+    name = check_name(a[0]); load_conf(name)
+    progs = installed_programs(name)
+    if len(a) == 1:
+        if not progs: warn(f"no installed programs registered in {name}")
+        for k, n in progs: print(f"{k}\t{n}")
+        return
+    if a[1] not in {k for k, _ in progs}: die(f"no installed program with key '{a[1]}' in {name} (winecask uninstall {name} lists them)")
+    sys.exit(prefix_run(name, "install", ["uninstaller", "--remove", a[1]], o))
+
+
 def cmd_tricks(a):
     o, a = parse_args(a, ("--dry-run",))
     if not a: die("usage: winecask tricks NAME [VERB...]   (e.g. vcrun2022 corefonts; no verb opens the winetricks window)")

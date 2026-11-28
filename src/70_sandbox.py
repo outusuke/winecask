@@ -33,7 +33,7 @@ def display_choice(cfg, host):
     return wl, x, notes
 
 
-def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait):
+def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait, hud=False):
     rt, home = host["rt"], host["home"]
     path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     if runner_share: path = f"{runner_share}/bin:{path}"
@@ -44,6 +44,9 @@ def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait):
     if x and host["x11"].get("xauth"): env["XAUTHORITY"] = f"{rt}/xauth"
     if cfg["sound"] and host.get("pulse"): env["PULSE_SERVER"] = f"unix:{rt}/pulse/native"
     env.update(passed_env(environ))
+    if hud:
+        env["MANGOHUD"] = "1"
+        if host.get("mangohud_conf"): env["MANGOHUD_CONFIGFILE"] = f"{rt}/MangoHud.conf"
     if cfg["winedebug"]: env["WINEDEBUG"] = cfg["winedebug"]
     env.setdefault("WINEDEBUG", WINE_DEBUG_DEFAULT)
     env.update(SYNC_ENV.get(cfg["sync"], {}))
@@ -114,7 +117,9 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     ro = ([runner_share] if runner_share else []) + list(cfg["share_ro"]) + [f for f in files if not inside(f)] + [d for d in dirs if d not in ov]
     for r in dedupe(ro): a += ["--ro-bind", r, r]
     for r in cfg["share"]: a += ["--bind", r, r]
-    env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait)
+    hud = bool(cfg["mangohud"]) and profile == "run"
+    if hud and host.get("mangohud_conf"): a += ["--ro-bind", host["mangohud_conf"], f"{rt}/MangoHud.conf"]
+    env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait, hud=hud)
     for k in sorted(env): a += ["--setenv", k, env[k]]
     wd = cfg["workdir"]
     a += ["--chdir", cwd or (home + wd[1:] if wd.startswith("~") else wd) or home, "--"]

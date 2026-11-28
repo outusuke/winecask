@@ -1,7 +1,7 @@
 #| 87_gui: GTK4 / libadwaita window over the same commands. gi is imported only when 'winecask gui' runs; slow jobs run as winecask child processes.
 #| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
 
-GUI_TOOLS = (("winecfg", "Wine settings"), ("explorer", "File explorer"), ("regedit", "Registry editor"), ("taskmgr", "Task manager"), ("notepad", "Notepad"))
+GUI_TOOLS = (("winecfg", "Wine settings"), ("explorer", "File explorer"), ("regedit", "Registry editor"), ("taskmgr", "Task manager"), ("control", "Control panel"), ("cmd", "Command prompt"), ("notepad", "Notepad"), ("wordpad", "WordPad"))
 GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline; installers never get it"),
                 ("dir", "Start programs in their own folder", "Saves there go to this prefix and the originals are never changed; a program can read its whole folder (Open With uses it too)"),
                 ("gpu", "GPU", "Direct rendering (OpenGL, Vulkan)"), ("sound", "Sound", "PipeWire / PulseAudio"),
@@ -17,7 +17,8 @@ GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", No
             ("DXVK", "Direct3D 9-11 over Vulkan (needs a Vulkan GPU); turns the DXVK option on", "dxvk", "dxvk"),
             ("VKD3D-Proton", "Direct3D 12 over Vulkan (needs a Vulkan GPU); turns its option on", "vkd3d", "vkd3d"))
 GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must be in the prefix (winetricks dxvk)"),
-                    ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"))
+                    ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"),
+                    ("mangohud", "MangoHud", "Performance overlay for Vulkan games (DXVK or VKD3D-Proton); needs MangoHud installed on this computer"))
 def runner_choices(current):
     """-> (labels, values, selected index) of the Wine build list: System Wine first, installed builds, then a custom setting that is neither."""
     system, names = resolve_runner("")[0], list_runners()
@@ -53,6 +54,11 @@ def saved_files_rows(found, limit=200, now=None):
             detail = [SAVED_KINDS[kind][0]] + ([fmt_size(size)] if kind != "deleted" else []) + [f"{fmt_age(max(0, int(now - mtime)))} ago"] + ([tilde(x["folder"])] if len(found) > 1 else [])
             rows.append((rel, " · ".join(detail), kind))
     return rows[:limit] + ([(f"and {len(rows) - limit} more", "", None)] if len(rows) > limit else [])
+
+
+def saved_file_paths(found, limit=200):
+    """Where each row of saved_files_rows is kept on this computer, in the same order."""
+    return [f"{x['dir']}/upper/{rel}" for x in found for rel, *_ in overlay_files(x)][:limit]
 
 
 def saved_files_body(found, rows):
@@ -209,6 +215,8 @@ def gui_load():
             g = self.group(progs, "Tools", "Wine's own programs, run inside this prefix")
             for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, c))
 
+            self.action_row(g, "Uninstall a program", "Programs installed in this prefix, with their own uninstallers; offline", "Choose…", self.uninstall_dialog)
+
             g = self.group(comps, "Dependencies", "Installed into this prefix; downloads use the network")
             self.dep_rows = {}
             for title, sub, verb, opt in GUI_DEPS:
@@ -233,7 +241,7 @@ def gui_load():
             self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
             self.sync = Adw.ComboRow(title="Synchronization", subtitle="esync, fsync and off also keep /dev/ntsync out of the sandbox", model=Gtk.StringList.new(list(SYNC_MODES)))
             self.sync.connect("notify::selected", self.on_sync); wine.add(self.sync)
-            self.switch_rows(wine, ("dxvk", "vkd3d"))
+            self.switch_rows(wine, ("dxvk", "vkd3d", "mangohud"))
             self.texts = {}
             for key, title in GUI_RUN_TEXTS:
                 r = Adw.EntryRow(title=title, show_apply_button=True); r.connect("apply", self.on_text, key); (wine if key == "winedebug" else launch).add(r); self.texts[key] = r
@@ -627,21 +635,43 @@ def gui_load():
                 d.set_default_response("close"); d.set_close_response("close")
                 d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "undo" and self.job("dir", "--yes", n, "undo", then=self.refresh)); return
             lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE); rows = saved_files_rows(found)
-            for title, sub, kind in rows:
+            paths = saved_file_paths(found)
+            for i, (title, sub, kind) in enumerate(rows):
                 r = Adw.ActionRow(title=title, subtitle=sub, use_markup=False)
                 if kind: r.add_prefix(Gtk.Image(icon_name=SAVED_KINDS[kind][1]))
+                if kind in ("new", "replaces"):
+                    b = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Open this file", css_classes=["flat"])
+                    b.connect("clicked", lambda _b, p=paths[i]: self.open_path(p)); r.add_suffix(b)
                 lst.append(r)
             d = Adw.AlertDialog(heading=f"Files saved by programs in {n}", body=saved_files_body(found, rows))
             d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
-            d.add_response("close", "Close"); d.add_response("clear", "Discard"); d.add_response("recover", "Copy to folder" if len(found) == 1 else "Copy to folders")
+            d.add_response("close", "Close"); d.add_response("show", "Show files"); d.add_response("clear", "Discard"); d.add_response("recover", "Copy to folder" if len(found) == 1 else "Copy to folders")
             d.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE); d.set_response_appearance("recover", Adw.ResponseAppearance.SUGGESTED)
             d.set_default_response("close"); d.set_close_response("close")
             folder = found[0]["folder"] if len(found) == 1 else None
+            d.set_response_enabled("show", folder is not None)
             def report(lines):
                 self.toast(dir_result_text(lines, folder), *(("Undo", lambda: self.job("dir", "--yes", n, "undo", then=self.refresh)) if "recovered" in "".join(lines) else ()))
             def done(dl, res):
                 r = dl.choose_finish(res)
+                if r == "show": self.open_path(f"{found[0]['dir']}/upper")
                 if r in ("clear", "recover"): self.job("dir", "--yes", n, r, then=self.refresh, report=report)
+            d.choose(self, None, done)
+
+        def uninstall_dialog(self):
+            if not self.cur: return
+            n = self.cur; progs = installed_programs(n)
+            if not progs: self.toast("No installed programs found in this prefix"); return
+            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.SINGLE)
+            for key, title in progs: lst.append(Adw.ActionRow(title=title, subtitle=key, use_markup=False))
+            lst.select_row(lst.get_row_at_index(0))
+            d = Adw.AlertDialog(heading=f"Uninstall a program from {n}", body="The program's own uninstaller runs inside the sandbox, offline.")
+            d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            d.add_response("close", "Close"); d.add_response("go", "Uninstall"); d.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            d.set_default_response("close"); d.set_close_response("close")
+            def done(dl, res):
+                row = lst.get_selected_row()
+                if dl.choose_finish(res) == "go" and row: self.job("uninstall", n, progs[row.get_index()][0], then=self.refresh)
             d.choose(self, None, done)
 
         def show_review(self, name):

@@ -58,7 +58,7 @@ HIDE_FILES = ("/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/sudoers", "/e
 HIDE_SYS = "/sys/devices/virtual/dmi/id"       # serial numbers of the machine
 
 # Prefix settings (key=value files in ~/.config/winecask/NAME.conf).
-SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False}
+SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False, "mangohud": False}
 LISTS = ("share", "share_ro", "allow_syscall", "setenv")
 SYNC_MODES = ("auto", "ntsync", "esync", "fsync", "off")
 WINVERS = ("win11", "win10", "win81", "win8", "win7", "vista", "win2008r2", "win2008", "win2003", "winxp", "win2k", "winme", "win98", "win95", "nt40")
@@ -77,8 +77,8 @@ VKD3D_DLLS = ("d3d12", "d3d12core")
 # Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
 PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?"}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
-RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--debug"), ("--env",))
-OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--debug": "winedebug"}
+RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--debug"), ("--env",))
+OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--debug": "winedebug"}
 SETTINGS_HELP = {
     "net": "0/1: network while playing (installs have none, winetricks has it)",
     "gpu": "0/1: GPU devices (/dev/dri, NVIDIA)",
@@ -91,6 +91,7 @@ SETTINGS_HELP = {
     "dir": "0/1: programs start in their own folder (like --dir on every run). Saves there go to this prefix and the originals are never changed; the program can read the whole folder",
     "dxvk": "0/1: DXVK DLL overrides (d3d9, d3d10core, d3d11, dxgi = native,builtin); the DLLs must be in the prefix (winecask tricks NAME dxvk)",
     "vkd3d": "0/1: VKD3D-Proton DLL overrides (d3d12, d3d12core = native,builtin); the DLLs must be in the prefix",
+    "mangohud": "0/1: MangoHud overlay while playing (Vulkan games, so with DXVK or VKD3D-Proton); your MangoHud.conf is used when there is one",
     "share": "folder shared read-write: winecask set NAME share /games   (a value starting with - removes it)",
     "share_ro": "folder shared read-only",
     "allow_syscall": "let one blocked system call through (userfaultfd, io_uring, mbind...)",
@@ -119,6 +120,7 @@ RUNNER_ARCHIVE_RE = r"\.(tar\.(xz|gz|bz2)|tgz|txz|tbz2?)$"
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
 FONT_EXTS = (".ttf", ".otf", ".ttc")
 APP_ID = "org.winecask.Gui"
+VULKAN_LAYER_DIRS = ("/usr/share/vulkan/implicit_layer.d", "/etc/vulkan/implicit_layer.d", "/usr/local/share/vulkan/implicit_layer.d")
 VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d")
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts", f"{HOME}/.local/share/fonts", f"{HOME}/.fonts")
 
@@ -690,6 +692,8 @@ def host_info(environ=None, xauth_dest=None):
     h["hidraw"] = sorted(glob.glob("/dev/hidraw*"))
     h["usb"] = os.path.isdir("/dev/bus/usb")
     h["video"] = sorted(glob.glob("/dev/video*"))
+    xc = env.get("XDG_CONFIG_HOME") or f"{HOME}/.config"
+    h["mangohud_conf"] = f"{xc}/MangoHud/MangoHud.conf" if os.path.isfile(f"{xc}/MangoHud/MangoHud.conf") else None
     h["cups"] = "/run/cups/cups.sock" if os.path.exists("/run/cups/cups.sock") else None
     h["hide_dirs"] = [d for d in HIDE_DIRS if os.path.isdir(d) and not os.path.islink(d) and not HOME.startswith(d + "/") and d != HOME]
     h["hide_files"] = sorted({f for p in HIDE_FILES for f in glob.glob(p) if os.path.isfile(f)})
@@ -743,7 +747,7 @@ def display_choice(cfg, host):
     return wl, x, notes
 
 
-def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait):
+def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait, hud=False):
     rt, home = host["rt"], host["home"]
     path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     if runner_share: path = f"{runner_share}/bin:{path}"
@@ -754,6 +758,9 @@ def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait):
     if x and host["x11"].get("xauth"): env["XAUTHORITY"] = f"{rt}/xauth"
     if cfg["sound"] and host.get("pulse"): env["PULSE_SERVER"] = f"unix:{rt}/pulse/native"
     env.update(passed_env(environ))
+    if hud:
+        env["MANGOHUD"] = "1"
+        if host.get("mangohud_conf"): env["MANGOHUD_CONFIGFILE"] = f"{rt}/MangoHud.conf"
     if cfg["winedebug"]: env["WINEDEBUG"] = cfg["winedebug"]
     env.setdefault("WINEDEBUG", WINE_DEBUG_DEFAULT)
     env.update(SYNC_ENV.get(cfg["sync"], {}))
@@ -824,7 +831,9 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     ro = ([runner_share] if runner_share else []) + list(cfg["share_ro"]) + [f for f in files if not inside(f)] + [d for d in dirs if d not in ov]
     for r in dedupe(ro): a += ["--ro-bind", r, r]
     for r in cfg["share"]: a += ["--bind", r, r]
-    env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait)
+    hud = bool(cfg["mangohud"]) and profile == "run"
+    if hud and host.get("mangohud_conf"): a += ["--ro-bind", host["mangohud_conf"], f"{rt}/MangoHud.conf"]
+    env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait, hud=hud)
     for k in sorted(env): a += ["--setenv", k, env[k]]
     wd = cfg["workdir"]
     a += ["--chdir", cwd or (home + wd[1:] if wd.startswith("~") else wd) or home, "--"]
@@ -964,6 +973,12 @@ def vulkan_row():
     return "WARN", "vulkaninfo finds no Vulkan device: DXVK and VKD3D-Proton won't work (OpenGL games are fine)"
 
 
+def mangohud_row():
+    layers = [p for d in VULKAN_LAYER_DIRS for p in glob.glob(f"{d}/*[Mm]ango[Hh]ud*.json")]
+    if layers or shutil.which("mangohud"): return "OK", "MangoHud found: winecask set NAME mangohud 1 (needs Vulkan, so DXVK or VKD3D-Proton)"
+    return "NOTE", "MangoHud not installed: the mangohud setting does nothing without it (package mangohud)"
+
+
 def fonts_row():
     missing = [f for f in FONT_FAMILIES if not host_fonts(f)]
     if not missing: return "OK", f"fonts for 'winecask fonts': {', '.join(FONT_FAMILIES)}"
@@ -1011,6 +1026,7 @@ def doctor_checks():
     gpu = h["dri"] or h["nvidia"]
     rows.append(("OK" if gpu else "WARN", "GPU devices present" if gpu else "no /dev/dri or /dev/nvidia*: no GPU for DXVK/VKD3D"))
     rows.append(vulkan_row())
+    rows.append(mangohud_row())
     rows.append(fonts_row())
     rows += winetricks_rows()
     if h["hidraw"]: rows.append(("NOTE", f"{len(h['hidraw'])} /dev/hidraw* device(s): pads Wine reads raw need 'winecask set NAME hidraw 1', which also exposes raw keyboards to that prefix"))
@@ -1388,6 +1404,47 @@ def cmd_dir(a):
     print(f"forgot {len(found)} program folder(s)")
 
 
+UNINSTALL_KEY = re.compile(r"\[Software\\\\(?:Wow6432Node\\\\)?Microsoft\\\\Windows\\\\CurrentVersion\\\\Uninstall\\\\(.+?)\](?: \d+)?$", re.I)
+REG_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"$')
+REG_DWORD = re.compile(r'"((?:[^"\\]|\\.)*)"=dword:([0-9a-fA-F]{8})$')
+
+
+def reg_unescape(s):
+    return re.sub(r"\\x([0-9a-fA-F]{4})|\\(.)", lambda m: chr(int(m[1], 16)) if m[1] else m[2], s)
+
+
+def installed_programs(name):
+    """[(key, name)] of the programs that registered an uninstaller in this prefix, by name. Reads the registry files; Wine is not started."""
+    found = {}
+    for f in ("system.reg", "user.reg"):
+        try:
+            with open(f"{private_home(name)}/.wine/{f}", errors="replace") as fh: lines = fh.read().splitlines()
+        except OSError: continue
+        cur = None
+        for line in lines:
+            m = UNINSTALL_KEY.match(line)
+            if m: cur = found.setdefault(reg_unescape(m[1]), {})
+            elif line.startswith("["): cur = None
+            elif cur is not None:
+                s, d = REG_STRING.match(line), REG_DWORD.match(line)
+                if s: cur[reg_unescape(s[1])] = reg_unescape(s[2])
+                elif d: cur[reg_unescape(d[1])] = int(d[2], 16)
+    return sorted(((k, v["DisplayName"]) for k, v in found.items() if v.get("DisplayName") and v.get("UninstallString") and not v.get("SystemComponent")), key=lambda x: (x[1].lower(), x[0]))
+
+
+def cmd_uninstall(a):
+    o, a = parse_args(a, ("--dry-run",))
+    if len(a) not in (1, 2): die("usage: winecask uninstall [--dry-run] NAME [KEY]   (no KEY lists what is installed: key, then name)")
+    name = check_name(a[0]); load_conf(name)
+    progs = installed_programs(name)
+    if len(a) == 1:
+        if not progs: warn(f"no installed programs registered in {name}")
+        for k, n in progs: print(f"{k}\t{n}")
+        return
+    if a[1] not in {k for k, _ in progs}: die(f"no installed program with key '{a[1]}' in {name} (winecask uninstall {name} lists them)")
+    sys.exit(prefix_run(name, "install", ["uninstaller", "--remove", a[1]], o))
+
+
 def cmd_tricks(a):
     o, a = parse_args(a, ("--dry-run",))
     if not a: die("usage: winecask tricks NAME [VERB...]   (e.g. vcrun2022 corefonts; no verb opens the winetricks window)")
@@ -1655,7 +1712,7 @@ def cmd_runner(a):
     else: die("usage: winecask runner list | available [--all] [--refresh] [--page N] [SOURCE] | add ARCHIVE|URL|SOURCE:FILE [NAME]")
 
 
-GUI_TOOLS = (("winecfg", "Wine settings"), ("explorer", "File explorer"), ("regedit", "Registry editor"), ("taskmgr", "Task manager"), ("notepad", "Notepad"))
+GUI_TOOLS = (("winecfg", "Wine settings"), ("explorer", "File explorer"), ("regedit", "Registry editor"), ("taskmgr", "Task manager"), ("control", "Control panel"), ("cmd", "Command prompt"), ("notepad", "Notepad"), ("wordpad", "WordPad"))
 GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline; installers never get it"),
                 ("dir", "Start programs in their own folder", "Saves there go to this prefix and the originals are never changed; a program can read its whole folder (Open With uses it too)"),
                 ("gpu", "GPU", "Direct rendering (OpenGL, Vulkan)"), ("sound", "Sound", "PipeWire / PulseAudio"),
@@ -1671,7 +1728,8 @@ GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", No
             ("DXVK", "Direct3D 9-11 over Vulkan (needs a Vulkan GPU); turns the DXVK option on", "dxvk", "dxvk"),
             ("VKD3D-Proton", "Direct3D 12 over Vulkan (needs a Vulkan GPU); turns its option on", "vkd3d", "vkd3d"))
 GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must be in the prefix (winetricks dxvk)"),
-                    ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"))
+                    ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"),
+                    ("mangohud", "MangoHud", "Performance overlay for Vulkan games (DXVK or VKD3D-Proton); needs MangoHud installed on this computer"))
 def runner_choices(current):
     """-> (labels, values, selected index) of the Wine build list: System Wine first, installed builds, then a custom setting that is neither."""
     system, names = resolve_runner("")[0], list_runners()
@@ -1707,6 +1765,11 @@ def saved_files_rows(found, limit=200, now=None):
             detail = [SAVED_KINDS[kind][0]] + ([fmt_size(size)] if kind != "deleted" else []) + [f"{fmt_age(max(0, int(now - mtime)))} ago"] + ([tilde(x["folder"])] if len(found) > 1 else [])
             rows.append((rel, " · ".join(detail), kind))
     return rows[:limit] + ([(f"and {len(rows) - limit} more", "", None)] if len(rows) > limit else [])
+
+
+def saved_file_paths(found, limit=200):
+    """Where each row of saved_files_rows is kept on this computer, in the same order."""
+    return [f"{x['dir']}/upper/{rel}" for x in found for rel, *_ in overlay_files(x)][:limit]
 
 
 def saved_files_body(found, rows):
@@ -1863,6 +1926,8 @@ def gui_load():
             g = self.group(progs, "Tools", "Wine's own programs, run inside this prefix")
             for cmd, title in GUI_TOOLS: self.action_row(g, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, c))
 
+            self.action_row(g, "Uninstall a program", "Programs installed in this prefix, with their own uninstallers; offline", "Choose…", self.uninstall_dialog)
+
             g = self.group(comps, "Dependencies", "Installed into this prefix; downloads use the network")
             self.dep_rows = {}
             for title, sub, verb, opt in GUI_DEPS:
@@ -1887,7 +1952,7 @@ def gui_load():
             self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
             self.sync = Adw.ComboRow(title="Synchronization", subtitle="esync, fsync and off also keep /dev/ntsync out of the sandbox", model=Gtk.StringList.new(list(SYNC_MODES)))
             self.sync.connect("notify::selected", self.on_sync); wine.add(self.sync)
-            self.switch_rows(wine, ("dxvk", "vkd3d"))
+            self.switch_rows(wine, ("dxvk", "vkd3d", "mangohud"))
             self.texts = {}
             for key, title in GUI_RUN_TEXTS:
                 r = Adw.EntryRow(title=title, show_apply_button=True); r.connect("apply", self.on_text, key); (wine if key == "winedebug" else launch).add(r); self.texts[key] = r
@@ -2281,21 +2346,43 @@ def gui_load():
                 d.set_default_response("close"); d.set_close_response("close")
                 d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "undo" and self.job("dir", "--yes", n, "undo", then=self.refresh)); return
             lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE); rows = saved_files_rows(found)
-            for title, sub, kind in rows:
+            paths = saved_file_paths(found)
+            for i, (title, sub, kind) in enumerate(rows):
                 r = Adw.ActionRow(title=title, subtitle=sub, use_markup=False)
                 if kind: r.add_prefix(Gtk.Image(icon_name=SAVED_KINDS[kind][1]))
+                if kind in ("new", "replaces"):
+                    b = Gtk.Button(icon_name="document-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Open this file", css_classes=["flat"])
+                    b.connect("clicked", lambda _b, p=paths[i]: self.open_path(p)); r.add_suffix(b)
                 lst.append(r)
             d = Adw.AlertDialog(heading=f"Files saved by programs in {n}", body=saved_files_body(found, rows))
             d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
-            d.add_response("close", "Close"); d.add_response("clear", "Discard"); d.add_response("recover", "Copy to folder" if len(found) == 1 else "Copy to folders")
+            d.add_response("close", "Close"); d.add_response("show", "Show files"); d.add_response("clear", "Discard"); d.add_response("recover", "Copy to folder" if len(found) == 1 else "Copy to folders")
             d.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE); d.set_response_appearance("recover", Adw.ResponseAppearance.SUGGESTED)
             d.set_default_response("close"); d.set_close_response("close")
             folder = found[0]["folder"] if len(found) == 1 else None
+            d.set_response_enabled("show", folder is not None)
             def report(lines):
                 self.toast(dir_result_text(lines, folder), *(("Undo", lambda: self.job("dir", "--yes", n, "undo", then=self.refresh)) if "recovered" in "".join(lines) else ()))
             def done(dl, res):
                 r = dl.choose_finish(res)
+                if r == "show": self.open_path(f"{found[0]['dir']}/upper")
                 if r in ("clear", "recover"): self.job("dir", "--yes", n, r, then=self.refresh, report=report)
+            d.choose(self, None, done)
+
+        def uninstall_dialog(self):
+            if not self.cur: return
+            n = self.cur; progs = installed_programs(n)
+            if not progs: self.toast("No installed programs found in this prefix"); return
+            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.SINGLE)
+            for key, title in progs: lst.append(Adw.ActionRow(title=title, subtitle=key, use_markup=False))
+            lst.select_row(lst.get_row_at_index(0))
+            d = Adw.AlertDialog(heading=f"Uninstall a program from {n}", body="The program's own uninstaller runs inside the sandbox, offline.")
+            d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            d.add_response("close", "Close"); d.add_response("go", "Uninstall"); d.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+            d.set_default_response("close"); d.set_close_response("close")
+            def done(dl, res):
+                row = lst.get_selected_row()
+                if dl.choose_finish(res) == "go" and row: self.job("uninstall", n, progs[row.get_index()][0], then=self.refresh)
             d.choose(self, None, done)
 
         def show_review(self, name):
@@ -2393,20 +2480,21 @@ winecask dir [--yes] NAME list | recover | clear [FOLDER]   what programs saved 
 winecask fonts NAME [FILE|FAMILY...]             copy font files (or host families like DejaVu) into the prefix; no argument lists them
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
+winecask uninstall NAME [KEY]                      list installed programs, or run the uninstaller of one (no network, no controllers)
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
 winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler (opens files with 'run NAME')
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings (no command at all opens it)
 winecask self-install [--remove]                 copy winecask to ~/.local/bin and add the window to the application menu
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
-winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
+winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, mangohud, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
 winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
 winecask runner list | available [--all] [--refresh] [--page N] [SOURCE]   Wine builds under ~/.local/share/winecask/runners; available lists downloads for this computer (kron4ek, ge-proton, owner/repo), kept for an hour
 winecask runner add ARCHIVE|URL|SOURCE:FILE [NAME]   unpack a Wine build; a link or SOURCE:FILE is downloaded first
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
---dry-run (create, run, launch, install, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
+--dry-run (create, run, launch, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "desktop": cmd_desktop, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner}
 
 
@@ -2426,7 +2514,8 @@ options of run and launch, for this run only:
   --no-dir            don't, even if dir is set
   --env KEY=VALUE     add a variable (repeat)    --sync M  auto, ntsync, esync, fsync or off
   --dxvk 0|1          DXVK DLL overrides         --vkd3d 0|1   VKD3D-Proton DLL overrides
-  --debug SPEC        WINEDEBUG                  --no-pre  skip the prefix's pre_launch command
+  --mangohud 0|1      MangoHud overlay           --debug SPEC  WINEDEBUG
+  --no-pre            skip the prefix's pre_launch command
   --no-wait           don't wait for Wine's background processes
 The prefix's pre_launch command runs inside the sandbox; if it fails the program is not started."""
 

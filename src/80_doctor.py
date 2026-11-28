@@ -38,6 +38,12 @@ def vulkan_row():
     return "WARN", "vulkaninfo finds no Vulkan device: DXVK and VKD3D-Proton won't work (OpenGL games are fine)"
 
 
+def mangohud_row():
+    layers = [p for d in VULKAN_LAYER_DIRS for p in glob.glob(f"{d}/*[Mm]ango[Hh]ud*.json")]
+    if layers or shutil.which("mangohud"): return "OK", "MangoHud found: winecask set NAME mangohud 1 (needs Vulkan, so DXVK or VKD3D-Proton)"
+    return "NOTE", "MangoHud not installed: the mangohud setting does nothing without it (package mangohud)"
+
+
 def fonts_row():
     missing = [f for f in FONT_FAMILIES if not host_fonts(f)]
     if not missing: return "OK", f"fonts for 'winecask fonts': {', '.join(FONT_FAMILIES)}"
@@ -85,6 +91,7 @@ def doctor_checks():
     gpu = h["dri"] or h["nvidia"]
     rows.append(("OK" if gpu else "WARN", "GPU devices present" if gpu else "no /dev/dri or /dev/nvidia*: no GPU for DXVK/VKD3D"))
     rows.append(vulkan_row())
+    rows.append(mangohud_row())
     rows.append(fonts_row())
     rows += winetricks_rows()
     if h["hidraw"]: rows.append(("NOTE", f"{len(h['hidraw'])} /dev/hidraw* device(s): pads Wine reads raw need 'winecask set NAME hidraw 1', which also exposes raw keyboards to that prefix"))

@@ -78,7 +78,7 @@ class Conf(unittest.TestCase):
 
     def test_bad_run_options_are_refused(self):
         c = S.default_conf()
-        for k, v in (("sync", "fast"), ("winver", "win12"), ("winedebug", "a b"), ("workdir", "rel/dir"), ("workdir", "/a#b"), ("pre_launch", "x # y"), ("dxvk", "maybe")):
+        for k, v in (("sync", "fast"), ("mangohud", "maybe"), ("winver", "win12"), ("winedebug", "a b"), ("workdir", "rel/dir"), ("workdir", "/a#b"), ("pre_launch", "x # y"), ("dxvk", "maybe")):
             self.assertIsNotNone(S.set_value(c, k, v), (k, v))
         for k, v in (("sync", "off"), ("winver", ""), ("workdir", "~"), ("workdir", "~/a b"), ("winedebug", "+timestamp,err+all")): self.assertIsNone(S.set_value(c, k, v), (k, v))
         for field, v in (("exe", ""), ("exe", "a#b"), ("args", "'open"), ("bogus", "x"), ("env", "PATH=/x")): self.assertIsNotNone(S.set_program(c, "p", field, v), (field, v))
@@ -96,8 +96,8 @@ class Conf(unittest.TestCase):
 
     def test_per_run_overrides_leave_the_saved_settings_alone(self):
         c = S.default_conf(); c["setenv"] = ["A=1"]; c["pre_launch"] = "true"
-        d = S.with_overrides(c, {"--env": ["A=2", "B=3"], "--sync": "off", "--dxvk": "1", "--debug": "err+all", "--no-pre": True})
-        self.assertEqual((d["setenv"], d["sync"], d["dxvk"], d["winedebug"], d["pre_launch"]), (["A=2", "B=3"], "off", True, "err+all", ""))
+        d = S.with_overrides(c, {"--env": ["A=2", "B=3"], "--sync": "off", "--dxvk": "1", "--debug": "err+all", "--no-pre": True, "--mangohud": "1"})
+        self.assertEqual((d["setenv"], d["sync"], d["dxvk"], d["winedebug"], d["pre_launch"], d["mangohud"]), (["A=2", "B=3"], "off", True, "err+all", "", True))
         self.assertEqual((c["setenv"], c["sync"], c["dxvk"], c["pre_launch"]), (["A=1"], "auto", False, "true"))
         for o in ({"--sync": "x"}, {"--dxvk": "2"}, {"--env": ["nonsense"]}, {"--env": ["PATH=/x"]}): self.assertEqual(quiet(S.with_overrides, c, o)[0], 1, o)
 
@@ -330,6 +330,15 @@ class Sandbox(unittest.TestCase):
         self.assertTrue(has(self.p(environ={"WINEDLLOVERRIDES": "x=d"})[0], "--setenv", "WINEDLLOVERRIDES", "x=d"))
         self.assertTrue(has(self.p(cfg={"dll_overrides": "d3d11=n"}, environ={"WINEDLLOVERRIDES": "x=d"})[0], "--setenv", "WINEDLLOVERRIDES", "d3d11=n"))
         self.assertTrue(has(self.p(cfg={"setenv": ["DXVK_HUD=full"]}, environ={"DXVK_HUD": "fps"})[0], "--setenv", "DXVK_HUD", "full"))
+
+    def test_mangohud(self):
+        conf = f"{TMP}/MangoHud.conf"
+        a = self.p(cfg={"mangohud": True}, host=fake_host(mangohud_conf=conf))[0]
+        self.assertTrue(has(a, "--setenv", "MANGOHUD", "1")); self.assertTrue(has(a, "--setenv", "MANGOHUD_CONFIGFILE", "/run/user/1000/MangoHud.conf"))
+        self.assertTrue(has(a, "--ro-bind", conf, "/run/user/1000/MangoHud.conf"))
+        a = self.p(cfg={"mangohud": True})[0]; self.assertTrue(has(a, "--setenv", "MANGOHUD", "1")); self.assertNotIn("MANGOHUD_CONFIGFILE", a)
+        for a in (self.p(host=fake_host(mangohud_conf=conf))[0], self.p("install", cfg={"mangohud": True}, host=fake_host(mangohud_conf=conf))[0]):
+            self.assertNotIn("MANGOHUD", a); self.assertNotIn("MANGOHUD_CONFIGFILE", a)
 
     def test_sync_dxvk_vkd3d_and_debug(self):
         a = self.p(cfg={"sync": "fsync", "winedebug": "err+all", "dxvk": True, "vkd3d": True})[0]
@@ -583,6 +592,23 @@ class Commands(unittest.TestCase):
         self.assertEqual(code, 0); self.assertTrue(out.strip().endswith(f"{bin_}/winetricks"), out)
         self.assertEqual(quiet(S.cmd_tricks, [])[0], 1)
 
+    def test_uninstall_lists_and_runs_the_programs_own_uninstaller(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "un1"])
+        w = f"{S.private_home('un1')}/.wine"; os.makedirs(w, exist_ok=True)
+        U = r"[Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+        with open(f"{w}/system.reg", "w") as f:
+            f.write("\n".join(["WINE REGISTRY Version 2", "", U + "{B}] 1700000000", r'"DisplayName"="beta"', r'"UninstallString"="C:\\b\\unins000.exe"', "",
+                               r"[Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Alpha Game] 1", r'"DisplayName"="Alpha \"Game\" caf\x00e9"', r'"UninstallString"="x"', "",
+                               U + "Hidden]", r'"DisplayName"="Hidden"', r'"UninstallString"="x"', r'"SystemComponent"=dword:00000001', "",
+                               U + "NoCmd]", r'"DisplayName"="NoCmd"', "", r"[Software\\Other\\Uninstall\\Nope]", r'"DisplayName"="Nope"', r'"UninstallString"="x"', ""]))
+        with open(f"{w}/user.reg", "w") as f: f.write("\n".join([U + "C]", r'"DisplayName"="Cee"', r'"UninstallString"="y"', ""]))
+        self.assertEqual(S.installed_programs("un1"), [("Alpha Game", 'Alpha "Game" caf\u00e9'), ("{B}", "beta"), ("C", "Cee")])
+        self.assertEqual(quiet(S.cmd_uninstall, ["un1"])[1], 'Alpha Game\tAlpha "Game" caf\u00e9\n{B}\tbeta\nC\tCee\n')
+        code, out, _ = quiet(S.cmd_uninstall, ["--dry-run", "un1", "{B}"])
+        self.assertEqual(code, 0); self.assertTrue(out.strip().endswith(f"{self.w} uninstaller --remove '{{B}}'"), out); self.assertNotIn("/dev/input", out); self.assertNotIn("--share-net", out)
+        for bad in (["un1", "Hidden"], ["un1", "{b}x"], ["nope"], [], ["un1", "a", "b"]): self.assertEqual(quiet(S.cmd_uninstall, ["--dry-run", *bad])[0], 1, bad)
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "un2"]); self.assertEqual(S.installed_programs("un2"), [])
+
     def test_dir_share_starts_in_that_folder(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t5"])
         d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/game.exe"; open(exe, "w").close()
@@ -672,6 +698,7 @@ class Commands(unittest.TestCase):
         rows = S.saved_files_rows(found, now=t + 90)
         self.assertEqual(rows, [("a.txt", "Replaces a file in the folder · 1 KiB · 1 min ago", "replaces"), ("b.txt", "New file · 1 KiB · 1 min ago", "new")])
         self.assertEqual(S.saved_files_rows(found, limit=1, now=t)[1], ("and 1 more", "", None))
+        self.assertEqual(S.saved_file_paths(found), [f"{up}/a.txt", f"{up}/b.txt"]); self.assertEqual(S.saved_file_paths(found, limit=1), [f"{up}/a.txt"])
         body = S.saved_files_body(found, rows); self.assertIn(S.tilde(real), body); self.assertIn("replaces 1 file already in the folder", body); self.assertIn("10 minutes", body); self.assertNotIn("deleted stay", body)
         self.assertIn("Copy adds them", S.saved_files_body(found, rows[1:])); self.assertIn("deleted stay", S.saved_files_body([dict(found[0], gone=1)], rows))
         self.assertEqual((S.plural(1, "file"), S.plural(2, "file"), S.fmt_size(0), S.fmt_size(300), S.fmt_size(5 << 20)), ("1 file", "2 files", "0 KiB", "1 KiB", "5.0 MiB"))
@@ -768,7 +795,7 @@ class Commands(unittest.TestCase):
         self.assertNotIn("/dev/ntsync", out)
         out = quiet(S.cmd_run, ["--dry-run", "--no-pre", "r1", "winecfg"])[1]; self.assertNotIn("echo hi", out); self.assertIn("--setenv A 1", out)
         self.assertEqual(S.load_conf("r1")["sync"], "auto")
-        for bad in (["--sync", "x"], ["--dxvk", "2"], ["--env", "bad"], ["--env"]): self.assertEqual(quiet(S.cmd_run, ["--dry-run", *bad, "r1", "winecfg"])[0], 1, bad)
+        for bad in (["--sync", "x"], ["--dxvk", "2"], ["--mangohud", "2"], ["--env", "bad"], ["--env"]): self.assertEqual(quiet(S.cmd_run, ["--dry-run", *bad, "r1", "winecfg"])[0], 1, bad)
 
     def test_programs_and_launch(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pg"]); d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/game.exe"; open(exe, "w").close()
@@ -989,6 +1016,15 @@ class Doctor(unittest.TestCase):
         S.VULKAN_ICD_DIRS = (f"{TMP}/icd",); self.assertEqual(S.vulkan_row()[0], "WARN")
         os.makedirs(f"{TMP}/icd"); open(f"{TMP}/icd/intel_icd.x86_64.json", "w").close()
         st, text = S.vulkan_row(); self.assertEqual(st, "NOTE"); self.assertIn("intel_icd.x86_64.json", text)
+
+    def test_mangohud_row(self):
+        saved = S.VULKAN_LAYER_DIRS
+        try:
+            S.VULKAN_LAYER_DIRS = (f"{TMP}/layers",); os.environ["PATH"] = fake_bin(f"{TMP}/mh0", true="")
+            self.assertEqual(S.mangohud_row()[0], "NOTE")
+            os.makedirs(f"{TMP}/layers"); open(f"{TMP}/layers/MangoHud.x86_64.json", "w").close(); self.assertEqual(S.mangohud_row()[0], "OK")
+            os.unlink(f"{TMP}/layers/MangoHud.x86_64.json"); os.environ["PATH"] = fake_bin(f"{TMP}/mh1", mangohud=""); self.assertEqual(S.mangohud_row()[0], "OK")
+        finally: S.VULKAN_LAYER_DIRS = saved
 
     def test_fonts(self):
         d = f"{TMP}/hostfonts"; os.makedirs(d); S.FONT_DIRS = (d,)
@@ -1405,7 +1441,7 @@ class Gui(unittest.TestCase):
     def test_9_settings_are_grouped_into_tabs(self):
         w = self.win; pages = w.views.get_pages()
         self.assertEqual([pages.get_item(i).get_title() for i in range(pages.get_n_items())], ["Programs", "Components", "Settings", "Sandbox"])
-        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "dir", "hidraw", "usb", "webcam", "print", "compat32", "dxvk", "vkd3d"]))
+        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "dir", "hidraw", "usb", "webcam", "print", "compat32", "dxvk", "vkd3d", "mangohud"]))
         self.assertTrue(w.switcher.get_visible())
 
     def test_10_about_dialog(self):
@@ -1495,7 +1531,7 @@ class Gui(unittest.TestCase):
             shutil.rmtree(S.overlay_root("gui1"), ignore_errors=True); shutil.rmtree(S.undo_root("gui1"), ignore_errors=True); w.overlay_dialog()
             self.assertEqual(toasts, [("No files saved by programs yet", None)])
             dest = tempfile.mkdtemp(dir=TMP); open(f"{dest}/s.dat", "w").write("old"); S.ensure_overlay("gui1", dest); open(f"{S.overlay_dir('gui1', dest)}/upper/s.dat", "w").write("new")
-            w.overlay_dialog(); d = w.get_visible_dialog(); self.assertTrue(d.has_response("recover") and d.has_response("clear")); self.assertIn("Replaces a file", S.saved_files_rows(S.overlay_folders("gui1"))[0][1]); d.force_close()
+            w.overlay_dialog(); d = w.get_visible_dialog(); self.assertTrue(d.has_response("recover") and d.has_response("clear") and d.has_response("show")); self.assertIn("Replaces a file", S.saved_files_rows(S.overlay_folders("gui1"))[0][1]); d.force_close()
             w.expander.set_expanded(False); run("recover")
             w.overlay_dialog(); d = w.get_visible_dialog(); self.assertTrue(d.has_response("undo") and not d.has_response("recover")); d.force_close()
             run("undo"); self.assertEqual(open(f"{dest}/s.dat").read(), "old"); w.overlay_dialog(); d = w.get_visible_dialog(); self.assertTrue(d.has_response("recover")); d.force_close()

@@ -39,11 +39,11 @@ winecask dir NAME clear     # discard them
 
 ## Settings
 
-`winecask set NAME KEY VALUE` writes `~/.config/winecask/NAME.conf`. Keys: `runner`, `net`, `gpu`, `sound`, `display`, `hidraw`, `usb`, `webcam`, `print`, `compat32`, `dir`, `dxvk`, `vkd3d`, `sync`, `winedebug`, `winver`, `workdir`, `pre_launch`, `dll_overrides`, `share`, `share_ro`, `allow_syscall`, `setenv`. List keys take `-value` to remove.
+`winecask set NAME KEY VALUE` writes `~/.config/winecask/NAME.conf`. Keys: `runner`, `net`, `gpu`, `sound`, `display`, `hidraw`, `usb`, `webcam`, `print`, `compat32`, `dir`, `dxvk`, `vkd3d`, `mangohud`, `sync`, `winedebug`, `winver`, `workdir`, `pre_launch`, `dll_overrides`, `share`, `share_ro`, `allow_syscall`, `setenv`. List keys take `-value` to remove.
 
 Wine builds: `winecask runner add FILE.tar.xz` unpacks a build you downloaded. `winecask runner available [--all] [kron4ek|ge-proton|owner/repo]` lists downloads from GitHub releases that fit this computer (`--all`: every file, `--page N`: older releases, `--refresh`: skip the one-hour cache; if GitHub can't be reached the last list is shown); `winecask runner add kron4ek:FILE` or `runner add https://…/FILE.tar.xz` downloads and unpacks one. Downloads run on the host, outside the sandbox, over https only; the checksum is checked when the release publishes one, otherwise winecask says it is not verified. Pick the build with `winecask set NAME runner BUILD` or in the GUI (Settings, Wine to use; "System Wine" is the first choice). Proton builds (`files/bin/wine`) work too.
 
-Other commands: `env` (per-prefix variables), `program` and `launch` (saved programs), `fonts` (copy host fonts into the prefix; many apps ignore system fonts), `runner` (see below), `desktop` (open .exe/.msi with a prefix), `ps` (what is running, in which prefix, for how long), `stop NAME|--all|--pid PID` (ask the programs to quit, kill what stays), `doctor` (check bubblewrap, ntsync, GPU, Vulkan, sound, display, fonts, winetricks).
+Other commands: `env` (per-prefix variables), `program` and `launch` (saved programs), `fonts` (copy host fonts into the prefix; many apps ignore system fonts), `runner` (see below), `desktop` (open .exe/.msi with a prefix), `uninstall` (list a prefix's installed programs, or run one's own uninstaller; the GUI has an Uninstall button), `ps` (what is running, in which prefix, for how long), `stop NAME|--all|--pid PID` (ask the programs to quit, kill what stays), `doctor` (check bubblewrap, ntsync, GPU, Vulkan, MangoHud, sound, display, fonts, winetricks).
 
 ## GUI
 
@@ -64,7 +64,7 @@ Needs Python 3.8+, `bubblewrap` and a Wine; `winetricks` is optional.
 - No D-Bus, so no portals or file chooser from inside; put needed folders in `share`.
 - Wayland access is all-or-nothing; X11 clients are not isolated from each other.
 - No Steam, Proton or anti-cheat games.
-- DXVK and VKD3D are untested (the development machine has no Vulkan GPU).
+- DXVK, VKD3D and MangoHud are untested (the development machine has no Vulkan GPU).
 
 This limits what a careless installer or game can reach. It is not a guarantee against determined malware, so don't run programs you know are malicious.
 

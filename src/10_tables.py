@@ -47,7 +47,7 @@ HIDE_FILES = ("/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/sudoers", "/e
 HIDE_SYS = "/sys/devices/virtual/dmi/id"       # serial numbers of the machine
 
 # Prefix settings (key=value files in ~/.config/winecask/NAME.conf).
-SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False}
+SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False, "mangohud": False}
 LISTS = ("share", "share_ro", "allow_syscall", "setenv")
 SYNC_MODES = ("auto", "ntsync", "esync", "fsync", "off")
 WINVERS = ("win11", "win10", "win81", "win8", "win7", "vista", "win2008r2", "win2008", "win2003", "winxp", "win2k", "winme", "win98", "win95", "nt40")
@@ -66,8 +66,8 @@ VKD3D_DLLS = ("d3d12", "d3d12core")
 # Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
 PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?"}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
-RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--debug"), ("--env",))
-OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--debug": "winedebug"}
+RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--debug"), ("--env",))
+OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--debug": "winedebug"}
 SETTINGS_HELP = {
     "net": "0/1: network while playing (installs have none, winetricks has it)",
     "gpu": "0/1: GPU devices (/dev/dri, NVIDIA)",
@@ -80,6 +80,7 @@ SETTINGS_HELP = {
     "dir": "0/1: programs start in their own folder (like --dir on every run). Saves there go to this prefix and the originals are never changed; the program can read the whole folder",
     "dxvk": "0/1: DXVK DLL overrides (d3d9, d3d10core, d3d11, dxgi = native,builtin); the DLLs must be in the prefix (winecask tricks NAME dxvk)",
     "vkd3d": "0/1: VKD3D-Proton DLL overrides (d3d12, d3d12core = native,builtin); the DLLs must be in the prefix",
+    "mangohud": "0/1: MangoHud overlay while playing (Vulkan games, so with DXVK or VKD3D-Proton); your MangoHud.conf is used when there is one",
     "share": "folder shared read-write: winecask set NAME share /games   (a value starting with - removes it)",
     "share_ro": "folder shared read-only",
     "allow_syscall": "let one blocked system call through (userfaultfd, io_uring, mbind...)",
@@ -108,6 +109,7 @@ RUNNER_ARCHIVE_RE = r"\.(tar\.(xz|gz|bz2)|tgz|txz|tbz2?)$"
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
 FONT_EXTS = (".ttf", ".otf", ".ttc")
 APP_ID = "org.winecask.Gui"
+VULKAN_LAYER_DIRS = ("/usr/share/vulkan/implicit_layer.d", "/etc/vulkan/implicit_layer.d", "/usr/local/share/vulkan/implicit_layer.d")
 VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d")
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts", f"{HOME}/.local/share/fonts", f"{HOME}/.fonts")
 
