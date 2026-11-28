@@ -66,7 +66,7 @@ VKD3D_DLLS = ("d3d12", "d3d12core")
 # Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
 PROGRAM_SWITCHES = ("dxvk", "vkd3d", "mangohud")
 PROGRAM_CHOICES = {"display": r"(?:auto|wayland|x11|both)?", "sync": f"(?:{'|'.join(SYNC_MODES)})?", "winver": TEXTS["winver"], "winedebug": TEXTS["winedebug"]}
-PROGRAM_CATEGORIES = {"game": "Game", "utility": "Utility", "office": "Office", "graphics": "Graphics", "audiovideo": "AudioVideo", "development": "Development", "network": "Network", "education": "Education", "system": "System"}
+PROGRAM_CATEGORIES = {"other": "", "game": "Game", "utility": "Utility", "office": "Office", "graphics": "Graphics", "audiovideo": "AudioVideo", "development": "Development", "network": "Network", "education": "Education", "system": "System"}
 PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES}, **PROGRAM_CHOICES, "category": f"(?:{'|'.join(PROGRAM_CATEGORIES)})?"}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
 RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--debug"), ("--env",))

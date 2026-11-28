@@ -606,7 +606,7 @@ def gui_load():
                 row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"Same as prefix ({cfg[key] or 'default'})", *vals]), selected=vals.index(p[key]) + 1 if p[key] in vals else 0)
                 row.connect("notify::selected", lambda r, _p, key=key, vals=vals: self.set_program_field(name, key, "" if r.get_selected() == 0 else vals[r.get_selected() - 1])); g.add(row)
             cats = list(PROGRAM_CATEGORIES)
-            row = Adw.ComboRow(title="Menu category", subtitle="Where its application menu entry is listed", model=Gtk.StringList.new(["Other", *PROGRAM_CATEGORIES.values()]), selected=cats.index(p["category"]) + 1 if p["category"] else 0)
+            row = Adw.ComboRow(title="Menu category", subtitle="Where its application menu entry is listed", model=Gtk.StringList.new(["Wine (default)", *(PROGRAM_CATEGORIES[c] or "Other" for c in cats)]), selected=cats.index(p["category"]) + 1 if p["category"] else 0)
             row.connect("notify::selected", lambda r, _p: self.set_program_field(name, "category", "" if r.get_selected() == 0 else cats[r.get_selected() - 1])); g.add(row)
             for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
                 row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)

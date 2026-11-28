@@ -526,7 +526,8 @@ def install_icon(name, prog, exe):
 
 def program_desktop_text(name, prog, script, icon="wine", category=""):
     ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} launch {desktop_quote(name)} {desktop_quote(prog)}".replace("\\", "\\\\")
-    cats = f"Categories={PROGRAM_CATEGORIES[category]};\n" if category else ""
+    cat = PROGRAM_CATEGORIES.get(category, "Wine")
+    cats = f"Categories={cat};\n" if cat else ""
     return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\n{cats}StartupNotify=true\n"
 
 
@@ -617,7 +618,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category other|game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)

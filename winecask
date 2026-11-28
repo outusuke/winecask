@@ -77,7 +77,7 @@ VKD3D_DLLS = ("d3d12", "d3d12core")
 # Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
 PROGRAM_SWITCHES = ("dxvk", "vkd3d", "mangohud")
 PROGRAM_CHOICES = {"display": r"(?:auto|wayland|x11|both)?", "sync": f"(?:{'|'.join(SYNC_MODES)})?", "winver": TEXTS["winver"], "winedebug": TEXTS["winedebug"]}
-PROGRAM_CATEGORIES = {"game": "Game", "utility": "Utility", "office": "Office", "graphics": "Graphics", "audiovideo": "AudioVideo", "development": "Development", "network": "Network", "education": "Education", "system": "System"}
+PROGRAM_CATEGORIES = {"other": "", "game": "Game", "utility": "Utility", "office": "Office", "graphics": "Graphics", "audiovideo": "AudioVideo", "development": "Development", "network": "Network", "education": "Education", "system": "System"}
 PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES}, **PROGRAM_CHOICES, "category": f"(?:{'|'.join(PROGRAM_CATEGORIES)})?"}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
 RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--debug"), ("--env",))
@@ -1589,7 +1589,8 @@ def install_icon(name, prog, exe):
 
 def program_desktop_text(name, prog, script, icon="wine", category=""):
     ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} launch {desktop_quote(name)} {desktop_quote(prog)}".replace("\\", "\\\\")
-    cats = f"Categories={PROGRAM_CATEGORIES[category]};\n" if category else ""
+    cat = PROGRAM_CATEGORIES.get(category, "Wine")
+    cats = f"Categories={cat};\n" if cat else ""
     return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\n{cats}StartupNotify=true\n"
 
 
@@ -1680,7 +1681,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category other|game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)
@@ -2463,7 +2464,7 @@ def gui_load():
                 row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"Same as prefix ({cfg[key] or 'default'})", *vals]), selected=vals.index(p[key]) + 1 if p[key] in vals else 0)
                 row.connect("notify::selected", lambda r, _p, key=key, vals=vals: self.set_program_field(name, key, "" if r.get_selected() == 0 else vals[r.get_selected() - 1])); g.add(row)
             cats = list(PROGRAM_CATEGORIES)
-            row = Adw.ComboRow(title="Menu category", subtitle="Where its application menu entry is listed", model=Gtk.StringList.new(["Other", *PROGRAM_CATEGORIES.values()]), selected=cats.index(p["category"]) + 1 if p["category"] else 0)
+            row = Adw.ComboRow(title="Menu category", subtitle="Where its application menu entry is listed", model=Gtk.StringList.new(["Wine (default)", *(PROGRAM_CATEGORIES[c] or "Other" for c in cats)]), selected=cats.index(p["category"]) + 1 if p["category"] else 0)
             row.connect("notify::selected", lambda r, _p: self.set_program_field(name, "category", "" if r.get_selected() == 0 else cats[r.get_selected() - 1])); g.add(row)
             for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
                 row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)
