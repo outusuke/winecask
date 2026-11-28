@@ -21,6 +21,60 @@ def ensure_prefix(name):
     if not os.path.exists(mid): write_atomic(mid, os.urandom(16).hex() + "\n", 0o444)
 
 
+def ensure_overlay(name, folder):
+    """The upper and work folders for `folder`, and a note of which folder they belong to."""
+    base = overlay_dir(name, folder)
+    for sub in ("upper", "work"): os.makedirs(f"{base}/{sub}", mode=0o700, exist_ok=True)
+    if not os.path.exists(f"{base}/path"): write_atomic(f"{base}/path", folder + "\n")
+
+
+def overlay_changes(upper):
+    """-> (changed files, deleted entries, bytes, a few relative names) of an upper folder. A deletion is a 0:0 character device."""
+    files = gone = size = 0; names = []
+    for root, dirs, fs in os.walk(upper):
+        for n in dirs + fs:
+            p = os.path.join(root, n)
+            try: st = os.lstat(p)
+            except OSError: continue
+            if stat.S_ISCHR(st.st_mode) and st.st_rdev == 0: gone += 1
+            elif stat.S_ISREG(st.st_mode): files += 1; size += st.st_size
+            else: continue
+            names.append(os.path.relpath(p, upper) + (" (deleted)" if stat.S_ISCHR(st.st_mode) else ""))
+    return files, gone, size, sorted(names)
+
+
+def overlay_folders(name):
+    """The program folders of this prefix that have an overlay: [{"folder", "dir", "files", "gone", "size", "names"}]."""
+    out = []
+    try: keys = sorted(os.listdir(overlay_root(name)))
+    except OSError: return out
+    for k in keys:
+        base = f"{overlay_root(name)}/{k}"
+        try:
+            with open(f"{base}/path") as f: folder = f.read().strip()
+        except OSError: continue
+        files, gone, size, names = overlay_changes(f"{base}/upper")
+        out.append({"folder": folder, "dir": base, "files": files, "gone": gone, "size": size, "names": names})
+    return out
+
+
+def overlay_summary(name):
+    """(saved files, deleted entries) over all program folders of the prefix."""
+    f = overlay_folders(name)
+    return sum(x["files"] for x in f), sum(x["gone"] for x in f)
+
+
+def overlay_notes(name, dirs):
+    """After a run: one line per program folder that holds saved changes, saying where they are and how to get them."""
+    return [f"{x['folder']}: {x['files']} saved file(s) and {x['gone']} deletion(s) are in the prefix, not in the folder (winecask dir {name} recover | list | clear)"
+            for x in overlay_folders(name) if x["folder"] in dirs and (x["files"] or x["gone"])]
+
+
+def overlay_line(o):
+    n = f"{o['files']} changed, {o['gone']} deleted" if o["files"] or o["gone"] else "no changes"
+    return f"{o['folder']}  {n}, {o['size'] // 1024} KiB in {tilde(o['dir'])}/upper"
+
+
 def xauth_path(name):
     """Where the scoped X cookie is written on the host: the runtime dir, or a private folder of ours where there is no usable one (containers, plain SSH logins)."""
     rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -40,6 +94,8 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
     prog = seccomp_program(host["machine"], cfg["allow_syscall"], cfg["compat32"])
     if prog is None: die(f"no system-call filter for {host['machine']}; refusing to run unfiltered")
     if not dry: ensure_prefix(name)
+    if host.get("overlay") and not dry:
+        for d in dedupe(dirs): ensure_overlay(name, d)
     argv, notes = sandbox(name, cfg, profile, command, host=host, wine=wine, runner_share=share, files=files, dirs=dirs, net=net, wait=wait and not o.get("--no-wait"), bwrap=bwrap, cwd=cwd, pre=pre)
     for n in notes: warn(n)
     if dry:
@@ -54,6 +110,8 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
     finally:
         f.close()
         if xauth and os.path.exists(xauth): os.unlink(xauth)
+        if host.get("overlay") and dirs:
+            for n in overlay_notes(name, dirs): warn(n)
 
 
 WIN_EXTS = (".exe", ".msi", ".lnk", ".bat", ".cmd", ".com")
@@ -105,7 +163,9 @@ def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
 
 def target_shares(arg, dir_share):
     cmd, f = wine_command(arg)
-    return cmd, ([f] if f else []), ([os.path.dirname(f)] if f and dir_share else [])
+    d = os.path.dirname(f) if f and dir_share else None
+    if d in ("/", HOME): warn(f"{arg} is directly in {d}: its folder is not shared, that would show the program all of it; put the exe in its own folder"); d = None
+    return cmd, ([f] if f else []), ([d] if d else [])
 
 
 def cmd_create(a):
@@ -127,7 +187,7 @@ def cmd_run(a):
     if len(a) < 2: die("usage: winecask run [options] NAME PROGRAM.exe|COMMAND [args]   (winecask run --help lists the options)")
     name = check_name(a[0])
     cfg = with_overrides(load_conf(name), o)
-    cmd, files, dirs = target_shares(a[1], o.get("--dir"))
+    cmd, files, dirs = target_shares(a[1], o.get("--dir") or cfg["dir"])
     sys.exit(prefix_run(name, "run", cmd + a[2:], o, files, dirs, cfg=cfg))
 
 
@@ -138,7 +198,7 @@ def cmd_launch(a):
     cfg = load_conf(name)
     prog = cfg["programs"].get(a[1])
     if not prog: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
-    cmd, files, dirs = target_shares(prog["exe"], o.get("--dir") or prog["dir"] == "1")
+    cmd, files, dirs = target_shares(prog["exe"], o.get("--dir") or prog["dir"] == "1" or cfg["dir"])
     sys.exit(prefix_run(name, "run", cmd + (a[2:] or shlex.split(prog["args"])), o, files, dirs, cfg=with_overrides(program_cfg(cfg, prog), o)))
 
 
@@ -148,8 +208,43 @@ def cmd_install(a):
     name = check_name(a[0])
     if not os.path.isfile(a[1]): die(f"no such file: {a[1]}")
     cmd, files, dirs = target_shares(a[1], o.get("--dir"))
-    if dirs: warn(f"sharing the whole folder {dirs[0]} read-only with the installer")
+    if dirs: warn(f"the installer can see the whole folder {dirs[0]}; it is never changed")
     sys.exit(prefix_run(name, "install", cmd + a[2:], o, files, dirs))
+
+
+def cmd_dir(a):
+    usage = "usage: winecask dir [--yes] NAME list | recover [FOLDER] | clear [FOLDER]   (what programs saved in their own folders through --dir; recover copies the saved files into the real folder, clear discards them; nothing else touches the originals)"
+    o, a = parse_args(a, ("--yes",))
+    if len(a) < 2 or a[1] not in ("list", "recover", "clear") or len(a) > (2 if a[1] == "list" else 3): die(usage)
+    name = check_name(a[0]); load_conf(name)
+    found = overlay_folders(name)
+    if a[1] == "list":
+        for x in found:
+            print(overlay_line(x))
+            for n in x["names"][:20]: print(f"    {n}")
+            if len(x["names"]) > 20: print(f"    ... and {len(x['names']) - 20} more")
+        if not found: print("no saved changes in program folders")
+        return
+    if len(a) == 3: found = [x for x in found if x["folder"] == os.path.abspath(a[2])]
+    if not found: print("nothing to forget"); return
+    if any(r["name"] == name for r in find_runs()): die(f"{name} is running; stop it first (winecask stop {name})")
+    if a[1] == "recover":
+        n = sum(x["files"] for x in found)
+        if not confirm(f"copy {n} saved file(s) into {len(found)} real program folder(s), overwriting files of the same name, then forget the saved changes?", o.get("--yes")): die("not copied")
+        for x in found:
+            up = f"{x['dir']}/upper"
+            for root, _, fs in os.walk(up):
+                for f in fs:
+                    src = os.path.join(root, f)
+                    if not stat.S_ISREG(os.lstat(src).st_mode): continue
+                    dest = os.path.join(x["folder"], os.path.relpath(src, up))
+                    os.makedirs(os.path.dirname(dest), exist_ok=True); shutil.copy2(src, dest)
+            if x["gone"]: warn(f"{x['folder']}: {x['gone']} deleted file(s) were not deleted in the real folder")
+            shutil.rmtree(x["dir"], ignore_errors=True)
+        print(f"recovered {n} file(s)"); return
+    if not confirm(f"discard the saved changes of {len(found)} program folder(s) of {name}?", o.get("--yes")): die("not deleted")
+    for x in found: shutil.rmtree(x["dir"], ignore_errors=True)
+    print(f"forgot {len(found)} program folder(s)")
 
 
 def cmd_tricks(a):
@@ -354,6 +449,8 @@ def cmd_show(a):
         for v in cfg[k]: print(f"  {k:<14} {v}")
     if cfg["programs"]: print("  programs\n" + "\n".join(f"    {l}" for l in program_lines(cfg)))
     host = host_info(); host["wineserver"] = wineserver_for(wine) if wine else None
+    print(f"  dir overlay    {'yes: --dir makes the program folder writable, the original stays unchanged' if host['overlay'] else 'no (needs bubblewrap 0.11): --dir shares the folder read-only'}")
+    for x in overlay_folders(name): print(f"    {overlay_line(x)}")
     argv, notes = sandbox(name, cfg, profile, [wine or "wine", "WINE-ARGS"], host=host, wine=wine, runner_share=share, pre=cfg["pre_launch"] if profile == "run" else None)
     print(f"\nprofile {profile}: {PROFILES[profile]['doc']}")
     print(shlex.join(argv))
@@ -377,10 +474,11 @@ def confirm(q, yes):
 
 def cmd_reset(a):
     o, a = parse_args(a, ("--yes",))
-    if len(a) != 1: die("usage: winecask reset [--yes] NAME   (deletes the Wine prefix and everything the program saved in its private home; settings stay)")
+    if len(a) != 1: die("usage: winecask reset [--yes] NAME   (deletes the Wine prefix, everything saved in its private home and in program folders; settings stay)")
     name = check_name(a[0]); load_conf(name)
-    if not confirm(f"delete everything in {tilde(private_home(name))}?", o.get("--yes")): die("not deleted")
+    if not confirm(f"delete everything in {tilde(private_home(name))} and the saved changes in program folders?", o.get("--yes")): die("not deleted")
     shutil.rmtree(private_home(name), ignore_errors=True)
+    shutil.rmtree(overlay_root(name), ignore_errors=True)
 
 
 def cmd_remove(a):

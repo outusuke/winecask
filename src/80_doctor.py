@@ -55,7 +55,7 @@ def winetricks_rows():
 
 def doctor_checks():
     rows = []
-    bwrap, ver, dis = bwrap_features()
+    bwrap, ver, dis, ovl = bwrap_features()
     if not bwrap: rows.append(("FAIL", "bubblewrap not found: install it (package bubblewrap), or set WINECASK_BWRAP"))
     else:
         rows.append(("OK", f"{ver} at {bwrap}"))
@@ -65,6 +65,7 @@ def doctor_checks():
             hint = " (Ubuntu 23.10+: an AppArmor profile for bwrap, or sysctl kernel.apparmor_restrict_unprivileged_userns=0)" if os.path.exists("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") else ""
             rows.append(("FAIL", f"can't make a sandbox: {err or 'unknown error'}{hint}"))
         rows.append(("OK" if dis else "WARN", "--disable-userns supported" if dis else "this bubblewrap is older than 0.8: programs inside could still create user namespaces"))
+        rows.append(("OK" if ovl else "WARN", "--overlay supported: program folders can be writable without changing the original" if ovl else "this bubblewrap is older than 0.11: --dir shares the program's folder read-only, so saves next to the exe fail"))
     m = platform.machine()
     rows.append(("OK" if m in ARCHES else "FAIL", f"system-call filter for {m}" if m in ARCHES else f"no system-call filter for {m}: runs would be unfiltered; winecask refuses"))
     w, _ = resolve_runner("")

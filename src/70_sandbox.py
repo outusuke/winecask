@@ -104,7 +104,11 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
         if host.get("pipewire"): a += ["--ro-bind", host["pipewire"], f"{rt}/pipewire-0"]
         if host.get("pulse"): a += ["--ro-bind", host["pulse"], f"{rt}/pulse/native"]
     # Shared folders and files, last, so they land on top of the empty home.
-    ro = ([runner_share] if runner_share else []) + list(cfg["share_ro"]) + list(files) + list(dirs)
+    ov = [d for d in dedupe(dirs)] if host.get("overlay") else []
+    if dirs and not ov: notes.append("this bubblewrap has no --overlay (needs 0.11 or newer): the program's folder is read-only, so saves next to the exe will fail")
+    for d in ov: a += ["--overlay-src", d, "--overlay", f"{overlay_dir(name, d)}/upper", f"{overlay_dir(name, d)}/work", d]
+    inside = lambda f: any(f == d or f.startswith(d.rstrip("/") + "/") for d in ov)
+    ro = ([runner_share] if runner_share else []) + list(cfg["share_ro"]) + [f for f in files if not inside(f)] + [d for d in dirs if d not in ov]
     for r in dedupe(ro): a += ["--ro-bind", r, r]
     for r in cfg["share"]: a += ["--bind", r, r]
     env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait)

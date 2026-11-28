@@ -18,13 +18,27 @@ winecask gui
 - Own machine id, a clean environment, and a built-in syscall filter. No user namespaces inside.
 - No network unless the prefix or `--net` allows it.
 - Only your display's X11 cookie is passed, not `.Xauthority`.
-- Extra access is opt-in per prefix: `share` / `share_ro` folders, `hidraw`, `usb`, `allow_syscall`. `winecask show` lists it.
+- Extra access is opt-in per prefix: `share` / `share_ro` folders, `dir`, `hidraw`, `usb`, `allow_syscall`. `winecask show` lists it.
 
 `install` gets no controllers and no network, `tricks` gets network and no controllers, `run` gets controllers and the prefix's `net` setting.
 
+## Program folders
+
+Many programs save next to their exe. `--dir` starts a program in its own folder and lets it write there without changing the original: writes go to a per-prefix layer (`prefixes/NAME/overlay/`), nothing is copied. It needs bubblewrap 0.11+ and overlayfs; otherwise the folder is shared read-only and winecask warns that saves will fail.
+
+Turn it on for one run (`winecask run --dir NAME game.exe`), for a saved program (`program NAME set PROG dir 1`), or for every run of a prefix (`winecask set NAME dir 1`, which also covers Open With). The program can read its whole folder; an exe directly in `~` or `/` is not shared.
+
+```
+winecask dir NAME list      # what was saved, and where
+winecask dir NAME recover   # copy the saved files into the real folder
+winecask dir NAME clear     # discard them
+```
+
+`show` lists them too, the GUI has Open, Recover and Forget in Settings, and `reset` and `remove` delete them.
+
 ## Settings
 
-`winecask set NAME KEY VALUE` writes `~/.config/winecask/NAME.conf`. Keys: `runner`, `net`, `gpu`, `sound`, `display`, `hidraw`, `usb`, `compat32`, `dxvk`, `vkd3d`, `sync`, `winedebug`, `winver`, `workdir`, `pre_launch`, `dll_overrides`, `share`, `share_ro`, `allow_syscall`, `setenv`. List keys take `-value` to remove.
+`winecask set NAME KEY VALUE` writes `~/.config/winecask/NAME.conf`. Keys: `runner`, `net`, `gpu`, `sound`, `display`, `hidraw`, `usb`, `compat32`, `dir`, `dxvk`, `vkd3d`, `sync`, `winedebug`, `winver`, `workdir`, `pre_launch`, `dll_overrides`, `share`, `share_ro`, `allow_syscall`, `setenv`. List keys take `-value` to remove.
 
 Other commands: `env` (per-prefix variables), `program` and `launch` (saved programs), `fonts` (copy host fonts into the prefix; many apps ignore system fonts), `runner add` (unpack a Wine build), `desktop` (open .exe/.msi with a prefix), `ps` (what is running, in which prefix, for how long), `stop NAME|--all|--pid PID` (ask the programs to quit, kill what stays), `doctor` (check bubblewrap, ntsync, GPU, Vulkan, sound, display, fonts, winetricks).
 

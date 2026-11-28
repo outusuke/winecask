@@ -3,6 +3,7 @@
 
 GUI_TOOLS = (("winecfg", "Wine settings"), ("explorer", "File explorer"), ("regedit", "Registry editor"), ("taskmgr", "Task manager"), ("notepad", "Notepad"))
 GUI_SWITCHES = (("net", "Network while playing", "Off keeps the program offline; installers never get it"),
+                ("dir", "Start programs in their own folder", "Saves there go to this prefix and the originals are never changed; a program can read its whole folder (Open With uses it too)"),
                 ("gpu", "GPU", "Direct rendering (OpenGL, Vulkan)"), ("sound", "Sound", "PipeWire / PulseAudio"),
                 ("hidraw", "Raw HID devices", "Some controllers need it (/dev/hidraw*)"), ("usb", "USB devices", "Wider than hidraw: only if a device needs it"),
                 ("compat32", "32-bit programs", "Allow i386 code on 64-bit Wine"))
@@ -16,6 +17,10 @@ GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", No
             ("VKD3D-Proton", "Direct3D 12 over Vulkan (needs a Vulkan GPU); turns its option on", "vkd3d", "vkd3d"))
 GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must be in the prefix (winetricks dxvk)"),
                     ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"))
+def dir_choice_text(overlay):
+    return "Start in the program's folder (saves there go to this prefix; the original is never changed)" if overlay else "Start in the program's folder (shared read-only: saves there fail, bubblewrap 0.11 is needed)"
+
+
 GUI_RUN_TEXTS = (("winedebug", "WINEDEBUG (empty: -all)"), ("workdir", "Start folder (/path or ~/folder)"), ("pre_launch", "Command to run in the sandbox before each run"))
 
 
@@ -168,10 +173,13 @@ def gui_load():
             self.env_rows = []
             self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add(self.env_add)
             g = self.group(sets, "Danger")
-            self.action_row(g, "Reset", "Delete the Wine prefix and the program's saved data; settings stay", "Reset…", lambda: self.confirm("Reset", "reset", False))
+            row = self.action_row(g, "Saved changes in program folders", "What programs saved next to their exe (Start in the program's folder). Recover copies the files into the real folder", "Open", self.open_saved)
+            rb = Gtk.Button(label="Recover…", valign=Gtk.Align.CENTER); rb.connect("clicked", lambda _b: self.confirm("Recover", "dir", False, "recover", "This copies the saved files into the real program folders of")); row.add_suffix(rb)
+            self.action_row(g, "Forget saved changes in program folders", "What programs saved next to their exe (Start in the program's folder); the original folders stay as they are", "Forget…", lambda: self.confirm("Forget", "dir", False, "clear", "This discards the saved changes in program folders of"))
+            self.action_row(g, "Reset", "Delete the Wine prefix, the program's saved data and its saved changes in program folders; settings stay", "Reset…", lambda: self.confirm("Reset", "reset", False))
             self.action_row(g, "Remove", "Reset, then forget this prefix and its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
 
-            self.switch_rows(self.group(box, "Access", "What the program may use"), ("net", "gpu", "sound"))
+            self.switch_rows(self.group(box, "Access", "What the program may use"), ("net", "gpu", "sound", "dir"))
             g = self.group(box, "Display")
             self.display = Adw.ComboRow(title="Display", subtitle="Wayland, X11 (with a scoped cookie), either, or both", model=Gtk.StringList.new(list(GUI_DISPLAYS)))
             self.display.connect("notify::selected", self.on_display); g.add(self.display)
@@ -308,6 +316,14 @@ def gui_load():
                 except GLib.Error as e: self.toast(str(e))
             Gtk.FileLauncher.new(Gio.File.new_for_path(d)).launch(self, None, done)
 
+        def open_saved(self):
+            d = overlay_root(self.cur) if self.cur else ""
+            if not os.path.isdir(d): self.toast("Nothing saved in program folders yet"); return
+            def done(fl, res):
+                try: fl.launch_finish(res)
+                except GLib.Error as e: self.toast(str(e))
+            Gtk.FileLauncher.new(Gio.File.new_for_path(d)).launch(self, None, done)
+
         def on_drop(self, _t, f, _x, _y):
             path = f.get_path() if isinstance(f, Gio.File) else None
             if not path or not self.cur: return False
@@ -416,7 +432,7 @@ def gui_load():
             if not self.cur: return
             d = Adw.AlertDialog(heading=f"Run {os.path.basename(path)}", body="Options for this run only")
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            dirs = Gtk.CheckButton(label="Start in the program's folder (shares that folder read-only)", active=self.last_run["dir"])
+            dirs = Gtk.CheckButton(label=dir_choice_text(bwrap_features()[3]), active=self.last_run["dir"])
             net = Gtk.CheckButton(label="Allow network", active=self.last_run["net"])
             env = Gtk.Entry(placeholder_text="NAME=value NAME2=value (optional)", text=self.last_run["env"], activates_default=True)
             for w in (dirs, net, env): box.append(w)
@@ -446,12 +462,12 @@ def gui_load():
             if os.path.exists(conf_path(name)): self.toast(f"'{name}' exists"); return False
             self.job("create", name, then=lambda: self.refresh(name)); self.refresh(name); return True
 
-        def confirm(self, label, cmd, forget):
+        def confirm(self, label, cmd, forget, verb=None, text=None):
             if not self.cur: return
             n = self.cur
-            d = Adw.AlertDialog(heading=f"{label} {n}?", body=f"This deletes {tilde(prefix_root(n) if forget else private_home(n))}. It cannot be undone.")
+            d = Adw.AlertDialog(heading=f"{label} {n}?", body=f"{text} {n}. It cannot be undone." if text else f"This deletes {tilde(prefix_root(n) if forget else private_home(n))}" + ("" if forget else " and the saved changes in program folders") + ". It cannot be undone.")
             d.add_response("cancel", "Cancel"); d.add_response("go", label); d.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
-            d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "go" and self.job(cmd, "--yes", n, then=self.refresh))
+            d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "go" and self.job(cmd, "--yes", n, *([verb] if verb else []), then=self.refresh))
 
         def pick(self, title, cb):
             f = Gtk.FileFilter(name="Windows programs")
@@ -480,6 +496,7 @@ def gui_load():
             try: p = Gio.Subprocess.new(gui_argv(*args), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
             except GLib.Error as e: self.toast(str(e)); return
             self.busy += 1; self.spinner.start()
+            n0 = self.cur; before = overlay_summary(n0) if n0 and args[0] in ("run", "launch") else None
             out = Gio.DataInputStream.new(p.get_stdout_pipe()); seen = []
             def end(pr, res):
                 pr.wait_finish(res); self.busy -= 1
@@ -490,6 +507,8 @@ def gui_load():
                 again = with_wine_errors(args) if rc else None
                 if again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
                 else: self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
+                after = overlay_summary(n0) if before is not None else None
+                if after and after != before and n0 == self.cur: self.toast("The program saved files in its folder; they are kept in the prefix", "Recover…", lambda: self.confirm("Recover", "dir", False, "recover", "This copies the saved files into the real program folders of"))
                 if ok and rc == 0: ok()
                 if then: then()
                 self.poll()

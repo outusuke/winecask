@@ -47,7 +47,7 @@ HIDE_FILES = ("/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/sudoers", "/e
 HIDE_SYS = "/sys/devices/virtual/dmi/id"       # serial numbers of the machine
 
 # Prefix settings (key=value files in ~/.config/winecask/NAME.conf).
-SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "dxvk": False, "vkd3d": False}
+SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "dir": False, "dxvk": False, "vkd3d": False}
 LISTS = ("share", "share_ro", "allow_syscall", "setenv")
 SYNC_MODES = ("auto", "ntsync", "esync", "fsync", "off")
 WINVERS = ("win11", "win10", "win81", "win8", "win7", "vista", "win2008r2", "win2008", "win2003", "winxp", "win2k", "winme", "win98", "win95", "nt40")
@@ -75,6 +75,7 @@ SETTINGS_HELP = {
     "hidraw": "0/1: /dev/hidraw* for pads that Wine reads raw (PlayStation, Switch...). Also exposes raw keyboards: only for games you trust",
     "usb": "0/1: /dev/bus/usb (USB devices, dongles). Everything on the bus is reachable",
     "compat32": "0/1: allow 32-bit (i386) code; needed by 32-bit Wine builds and old 32-bit games",
+    "dir": "0/1: programs start in their own folder (like --dir on every run). Saves there go to this prefix and the originals are never changed; the program can read the whole folder",
     "dxvk": "0/1: DXVK DLL overrides (d3d9, d3d10core, d3d11, dxgi = native,builtin); the DLLs must be in the prefix (winecask tricks NAME dxvk)",
     "vkd3d": "0/1: VKD3D-Proton DLL overrides (d3d12, d3d12core = native,builtin); the DLLs must be in the prefix",
     "share": "folder shared read-write: winecask set NAME share /games   (a value starting with - removes it)",

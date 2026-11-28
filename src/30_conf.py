@@ -14,6 +14,15 @@ def private_home(name):
     return f"{prefix_root(name)}/home"
 
 
+def overlay_root(name):
+    return f"{prefix_root(name)}/overlay"
+
+
+def overlay_dir(name, folder):
+    """Where the writes to `folder` go: overlay/<hash of the path>, holding upper/ and work/."""
+    return f"{overlay_root(name)}/{hashlib.sha256(folder.encode()).hexdigest()[:16]}"
+
+
 def default_conf():
     return {**SCALARS, **{k: TEXT_DEFAULTS.get(k, "") for k in TEXTS}, **{k: [] for k in LISTS}, "programs": {}}
 
@@ -157,7 +166,7 @@ def program_lines(cfg):
     for n, p in cfg["programs"].items():
         out.append(f"{n:<16} {p['exe']} {p['args']}".rstrip())
         if p["workdir"]: out.append(f"{'':<16} workdir {p['workdir']}")
-        if p["dir"] == "1": out.append(f"{'':<16} dir 1 (its folder is shared read-only and it starts there)")
+        if p["dir"] == "1": out.append(f"{'':<16} dir 1 (starts in its folder; saves there go to this prefix, the original is never changed)")
         out += [f"{'':<16} env {v}" for v in p["env"]]
     return out
 

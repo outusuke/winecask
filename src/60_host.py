@@ -31,15 +31,16 @@ def scoped_xauth(data, number):
 
 
 def bwrap_features():
-    """(path or None, version text, whether this bubblewrap knows --disable-userns)."""
+    """(path or None, version text, whether this bubblewrap knows --disable-userns, whether it knows --overlay)."""
     b = os.environ.get("WINECASK_BWRAP") or shutil.which("bwrap")
-    if not b: return None, "", False
+    if not b: return None, "", False, False
     try:
         v = subprocess.run([b, "--version"], capture_output=True, text=True).stdout.strip()
         h = subprocess.run([b, "--help"], capture_output=True, text=True)
-        return b, v, "--disable-userns" in (h.stdout + h.stderr)
+        t = h.stdout + h.stderr
+        return b, v, "--disable-userns" in t, "--overlay-src" in t
     except OSError:
-        return None, "", False
+        return None, "", False, False
 
 
 def host_info(environ=None, xauth_dest=None):
@@ -82,7 +83,8 @@ def host_info(environ=None, xauth_dest=None):
     h["resolve"] = "/run/systemd/resolve" if os.path.isdir("/run/systemd/resolve") else None
     h["hide_sys"] = os.path.isdir(HIDE_SYS)
     h["machine_id_files"] = [p for p in ("/etc/machine-id", "/var/lib/dbus/machine-id") if os.path.isfile(p) and not os.path.islink(p)]
-    h["disable_userns"] = bwrap_features()[2]
+    f = bwrap_features()
+    h["disable_userns"], h["overlay"] = f[2], f[3]
     return h
 
 

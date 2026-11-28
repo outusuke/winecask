@@ -33,7 +33,7 @@ def fake_host(**over):
          "wayland": ("/run/user/1000/wayland-0", "wayland-0"), "x11": {"display": ":0", "socket": "/tmp/.X11-unix/X0", "xauth": "/run/user/1000/winecask-g.xauth"},
          "pipewire": "/run/user/1000/pipewire-0", "pulse": "/run/user/1000/pulse/native", "dri": True, "nvidia": ["/dev/nvidia0", "/dev/nvidiactl"], "ntsync": True,
          "input": True, "udev": True, "hidraw": ["/dev/hidraw0"], "usb": True, "hide_dirs": ["/mnt", "/media"], "hide_files": ["/etc/shadow"], "hide_sys": True,
-         "machine_id_files": ["/etc/machine-id"], "disable_userns": True, "wineserver": "/w/bin/wineserver"}
+         "machine_id_files": ["/etc/machine-id"], "disable_userns": True, "overlay": False, "wineserver": "/w/bin/wineserver"}
     h.update(over)
     return h
 
@@ -250,6 +250,21 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(a[-5:], ["/bin/sh", "-c", S.WRAP, "winecask", "/w/bin/wine"][-5:]) if False else None
         self.assertEqual(a[-2:], ["/w/bin/wine", "x.exe"])
 
+    def test_dir_is_an_overlay_when_supported(self):
+        a, notes = self.p(host=fake_host(overlay=True), files=["/d/g.exe"], dirs=["/d"], cfg={"share_ro": ["/data"]})
+        base = S.overlay_dir("g", "/d")
+        self.assertTrue(has(a, "--overlay-src", "/d", "--overlay", f"{base}/upper", f"{base}/work", "/d"))
+        self.assertNotIn("/d/g.exe", a); self.assertFalse(has(a, "--ro-bind", "/d", "/d")); self.assertTrue(has(a, "--ro-bind", "/data", "/data"))
+        self.assertLess(a.index("--overlay"), a.index("/data")); self.assertEqual(notes, [])
+        self.assertTrue(base.startswith(f"{S.prefix_root('g')}/overlay/") and not base.startswith(S.private_home("g")))
+        self.assertNotEqual(S.overlay_dir("g", "/d"), S.overlay_dir("g", "/e"))
+
+    def test_dir_falls_back_to_read_only_with_a_warning(self):
+        a, notes = self.p(files=["/d/g.exe"], dirs=["/d"])
+        self.assertTrue(has(a, "--ro-bind", "/d", "/d")); self.assertNotIn("--overlay", a)
+        self.assertEqual(len(notes), 1); self.assertIn("saves next to the exe will fail", notes[0])
+        self.assertEqual(self.p(host=fake_host(overlay=True))[1], [])
+
     def test_profiles(self):
         run, inst, tricks = self.p("run")[0], self.p("install")[0], self.p("tricks")[0]
         self.assertTrue(has(run, "--dev-bind", "/dev/input", "/dev/input")); self.assertTrue(has(run, "--ro-bind", "/run/udev", "/run/udev"))
@@ -459,6 +474,67 @@ class Commands(unittest.TestCase):
         self.assertIn(f"--chdir {d} --", out)
         self.assertIn(f"--chdir {TMP}", quiet(S.cmd_run, ["--dry-run", "t5", exe])[1])
 
+    def test_dir_command_lists_and_clears_saved_changes(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov1"])
+        self.assertIn("no saved changes", quiet(S.cmd_dir, ["ov1", "list"])[1])
+        S.ensure_overlay("ov1", "/games/a"); S.ensure_overlay("ov1", "/games/b")
+        up = f"{S.overlay_dir('ov1', '/games/a')}/upper"
+        os.makedirs(f"{up}/saves"); open(f"{up}/saves/s1.dat", "w").write("x" * 2048); open(f"{up}/cfg.ini", "w").close()
+        out = quiet(S.cmd_dir, ["ov1", "list"])[1]
+        self.assertIn("/games/a  2 changed, 0 deleted, 2 KiB", out); self.assertIn("saves/s1.dat", out); self.assertIn("/games/b  no changes", out)
+        self.assertIn("/games/a  2 changed", quiet(S.cmd_show, ["ov1"])[1])
+        self.assertEqual(quiet(S.cmd_dir, ["ov1", "clear", "/games/zzz"])[1].strip(), "nothing to forget")
+        self.assertEqual(quiet(S.cmd_dir, ["--yes", "ov1", "clear", "/games/a"])[0], 0)
+        self.assertFalse(os.path.exists(up)); self.assertTrue(os.path.isdir(f"{S.overlay_dir('ov1', '/games/b')}/upper"))
+        quiet(S.cmd_dir, ["--yes", "ov1", "clear"]); self.assertEqual(S.overlay_folders("ov1"), [])
+        self.assertEqual(quiet(S.cmd_dir, ["ov1"])[0], 1); self.assertEqual(quiet(S.cmd_dir, ["ov1", "clear", "a", "b"])[0], 1)
+
+    def test_dir_recover_copies_saved_files_to_the_real_folder(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov3"])
+        real = tempfile.mkdtemp(dir=TMP); open(f"{real}/old.txt", "w").write("orig"); S.ensure_overlay("ov3", real)
+        up = f"{S.overlay_dir('ov3', real)}/upper"; os.makedirs(f"{up}/sub")
+        open(f"{up}/old.txt", "w").write("new"); open(f"{up}/sub/s.dat", "w").write("s")
+        self.assertEqual(quiet(S.cmd_dir, ["ov3", "recover", "/nowhere"])[1].strip(), "nothing to forget")
+        self.assertEqual(quiet(S.cmd_dir, ["--yes", "ov3", "recover"])[0], 0)
+        self.assertEqual(open(f"{real}/old.txt").read(), "new"); self.assertEqual(open(f"{real}/sub/s.dat").read(), "s")
+        self.assertEqual(S.overlay_folders("ov3"), [])
+
+    def test_run_tells_where_saved_files_went(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov4"])
+        self.assertEqual(S.overlay_notes("ov4", ["/g"]), []); self.assertEqual(S.overlay_summary("ov4"), (0, 0))
+        S.ensure_overlay("ov4", "/g"); S.ensure_overlay("ov4", "/h")
+        self.assertEqual(S.overlay_notes("ov4", ["/g"]), [])
+        open(f"{S.overlay_dir('ov4', '/g')}/upper/s.dat", "w").write("x")
+        notes = S.overlay_notes("ov4", ["/g"])
+        self.assertEqual(len(notes), 1); self.assertIn("/g: 1 saved file(s)", notes[0]); self.assertIn("dir ov4 recover", notes[0])
+        self.assertEqual(S.overlay_notes("ov4", ["/h"]), []); self.assertEqual(S.overlay_summary("ov4"), (1, 0))
+
+    def test_reset_and_remove_clear_overlays(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov2"])
+        S.ensure_overlay("ov2", "/games/a")
+        quiet(S.cmd_reset, ["--yes", "ov2"]); self.assertFalse(os.path.exists(S.overlay_root("ov2")))
+        S.ensure_overlay("ov2", "/games/a")
+        quiet(S.cmd_remove, ["--yes", "ov2"]); self.assertFalse(os.path.exists(S.overlay_root("ov2")))
+
+    def test_dir_setting_applies_to_run_and_launch(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ds"])
+        d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/g.exe"; open(exe, "w").close()
+        self.assertIn(f"--chdir {TMP}", quiet(S.cmd_run, ["--dry-run", "ds", exe])[1])
+        quiet(S.cmd_set, ["ds", "dir", "1"])
+        self.assertIn(f"--chdir {d} --", quiet(S.cmd_run, ["--dry-run", "ds", exe])[1])
+        self.assertRegex(quiet(S.cmd_show, ["ds"])[1], r"\n  dir +1\n")
+        quiet(S.cmd_program, ["ds", "add", "g", exe])
+        self.assertIn(f"--chdir {d} --", quiet(S.cmd_launch, ["--dry-run", "ds", "g"])[1])
+
+    def test_dir_never_shares_the_home_itself(self):
+        exe = f"{TMP}/loose.exe"; open(exe, "w").close(); old = S.HOME; S.HOME = TMP
+        try:
+            code, _, err = quiet(lambda: self.assertEqual(S.target_shares(exe, True)[2], []))
+            self.assertEqual(code, 0); self.assertIn("own folder", err)
+            sub = f"{TMP}/own"; os.makedirs(sub, exist_ok=True); open(f"{sub}/a.exe", "w").close()
+            self.assertEqual(S.target_shares(f"{sub}/a.exe", True)[2], [sub]); self.assertEqual(S.target_shares(exe, False)[2], [])
+        finally: S.HOME = old
+
     def test_tricks_window_gets_x11_even_on_wayland(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t6"])
         self.fake_tools(); seen = []; old = S.run_sandbox; S.run_sandbox = lambda n, cfg, *a, **k: seen.append(cfg["display"]) or 0
@@ -512,7 +588,7 @@ class Commands(unittest.TestCase):
         self.assertNotIn(f"--ro-bind {d} {d}", quiet(S.cmd_launch, ["--dry-run", "pd", "g"])[1])
         self.assertEqual(quiet(S.cmd_program, ["pd", "set", "g", "dir", "2"])[0], 1)
         quiet(S.cmd_program, ["pd", "set", "g", "dir", "1"])
-        out = quiet(S.cmd_launch, ["--dry-run", "pd", "g"])[1]; self.assertIn(f"--ro-bind {d} {d}", out); self.assertIn(f"--chdir {d} --", out)
+        out = quiet(S.cmd_launch, ["--dry-run", "pd", "g"])[1]; self.assertTrue(f"--ro-bind {d} {d}" in out or f"--overlay-src {d} " in out); self.assertIn(f"--chdir {d} --", out)
         self.assertIn("dir 1", quiet(S.cmd_show, ["pd"])[1]); self.assertIn("dir 1", quiet(S.cmd_program, ["pd", "list"])[1])
         quiet(S.cmd_program, ["pd", "set", "g", "dir", "0"]); self.assertNotIn("dir 1", quiet(S.cmd_program, ["pd", "list"])[1])
 
@@ -719,10 +795,12 @@ class Live(unittest.TestCase):
         with open(f"{TMP}/secret.txt", "w") as f: f.write("host secret")
         os.makedirs(f"{TMP}/shared", exist_ok=True)
 
-    def sh(self, script, profile="run", cfg=None, net=None):
+    def sh(self, script, profile="run", cfg=None, net=None, dirs=()):
         c = dict(self.cfg, **(cfg or {}))
         host = S.host_info(environ={})
-        argv, _ = S.sandbox(self.name, c, profile, [S.SH, "-c", script], host=host, wait=False, net=net, environ={})
+        if host["overlay"]:
+            for d in dirs: S.ensure_overlay(self.name, d)
+        argv, _ = S.sandbox(self.name, c, profile, [S.SH, "-c", script], host=host, wait=False, net=net, environ={}, dirs=dirs)
         f = S.seccomp_file(S.seccomp_program(host["machine"], c["allow_syscall"], c["compat32"]))
         argv[argv.index("--seccomp") + 1] = str(f.fileno())
         r = subprocess.run(argv, capture_output=True, text=True, pass_fds=[f.fileno()], timeout=60)
@@ -754,6 +832,20 @@ class Live(unittest.TestCase):
         self.assertIn("wrote", r.stdout, r.stderr); self.assertTrue(os.path.exists(f"{TMP}/shared/w"))
         r = self.sh(f"echo x > {TMP}/shared/w2 2>&1; echo done", cfg={"share_ro": [f"{TMP}/shared"]})
         self.assertFalse(os.path.exists(f"{TMP}/shared/w2"))
+
+    def test_dir_overlay_keeps_the_original_untouched(self):
+        if not S.bwrap_features()[3]: self.skipTest("bubblewrap < 0.11")
+        d = f"{TMP}/prog"; os.makedirs(d, exist_ok=True)
+        with open(f"{d}/old.txt", "w") as f: f.write("orig")
+        r = self.sh(f"echo saved > {d}/save.dat; echo changed > {d}/old.txt; cat {d}/old.txt; ls {d}", dirs=[d])
+        if r.returncode and re.search("overlay|mount", r.stderr, re.I): self.skipTest(f"overlayfs unavailable: {r.stderr.strip()}")
+        self.assertIn("changed", r.stdout, r.stderr); self.assertIn("save.dat", r.stdout)
+        self.assertEqual(os.listdir(d), ["old.txt"])
+        with open(f"{d}/old.txt") as f: self.assertEqual(f.read(), "orig")
+        up = f"{S.overlay_dir(self.name, d)}/upper"
+        self.assertTrue(os.path.exists(f"{up}/save.dat")); self.assertEqual(S.overlay_changes(up)[:2], (2, 0))
+        r = self.sh(f"ls -A {S.overlay_root(self.name)} 2>&1; echo done")
+        self.assertNotIn(S.overlay_dir(self.name, d).rsplit("/", 1)[1], r.stdout)
 
     def test_machine_id_is_not_the_hosts(self):
         if not os.path.exists("/etc/machine-id"): self.skipTest("host has none")
@@ -1032,6 +1124,7 @@ class Gui(unittest.TestCase):
     def test_6_run_dialog_choices_and_saving(self):
         w = self.win; self.select("gui1")
         self.assertEqual(w.run_flags({"dir": True, "net": True, "env": "A=1 B=2"}), (["--dir", "--net", "--env", "A=1", "--env", "B=2"], None))
+        self.assertIn("never changed", S.dir_choice_text(True)); self.assertIn("fail", S.dir_choice_text(False))
         self.assertEqual(w.run_flags({"dir": False, "net": False, "env": ""}), ([], None)); self.assertIsNotNone(w.run_flags({"dir": False, "net": False, "env": "PATH=/x"})[1])
         w.save_program("/x/chess.exe", {"dir": True, "env": "A=1"}); p = S.load_conf("gui1")["programs"]["chess"]
         self.assertEqual((p["exe"], p["dir"], p["env"]), ("/x/chess.exe", "1", ["A=1"]))
@@ -1087,7 +1180,7 @@ class Gui(unittest.TestCase):
     def test_9_settings_are_grouped_into_tabs(self):
         w = self.win; pages = w.views.get_pages()
         self.assertEqual([pages.get_item(i).get_title() for i in range(pages.get_n_items())], ["Programs", "Components", "Settings", "Sandbox"])
-        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "hidraw", "usb", "compat32", "dxvk", "vkd3d"]))
+        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "dir", "hidraw", "usb", "compat32", "dxvk", "vkd3d"]))
         self.assertTrue(w.switcher.get_visible())
 
     def test_10_about_dialog(self):
