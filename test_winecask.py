@@ -1369,6 +1369,13 @@ class Desktop(unittest.TestCase):
         quiet(S.cmd_menu, ["--remove", "ic", "g"]); self.assertFalse(os.path.exists(png))
         quiet(S.cmd_program, ["ic", "add", "h", "C:\\games\\none.exe"]); self.assertIn("generic icon: C:\\games\\none.exe was not found", quiet(S.cmd_menu, ["ic", "h"])[1])
 
+    def test_menu_category_defaults_to_other_and_follows_the_program(self):
+        S.save_conf("ct", S.default_conf()); quiet(S.cmd_program, ["ct", "add", "g", "C:\\g.exe"]); f = f"{self.xdg}/applications/winecask-ct--g.desktop"
+        quiet(S.cmd_menu, ["ct", "g"]); self.assertNotIn("Categories", open(f).read())
+        self.assertEqual(quiet(S.cmd_program, ["ct", "set", "g", "category", "game"])[0], 0); self.assertIn("Categories=Game;\n", open(f).read())
+        self.assertEqual(quiet(S.cmd_program, ["ct", "set", "g", "category", "toys"])[0], 1)
+        quiet(S.cmd_program, ["ct", "set", "g", "category", "default"]); self.assertNotIn("Categories", open(f).read())
+
     def test_menu_entry_for_a_saved_program(self):
         S.save_conf("mn", S.default_conf()); quiet(S.cmd_program, ["mn", "add", "g", "C:\\g.exe", "-x"])
         f = f"{self.xdg}/applications/winecask-mn--g.desktop"

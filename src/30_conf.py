@@ -150,7 +150,7 @@ def set_program(cfg, prog, field, value):
     if not name_ok(prog): return f"'{prog}' is not a usable program name"
     if field != "env" and field not in PROGRAM_TEXTS: return f"unknown program field '{field}'; known: {', '.join(list(PROGRAM_TEXTS) + ['env'])}"
     p = copy.deepcopy(cfg["programs"].get(prog) or {**{k: "" for k in PROGRAM_TEXTS}, "env": []})
-    if (field in PROGRAM_SWITCHES or field in PROGRAM_CHOICES) and value == "default": value = ""
+    if (field in PROGRAM_SWITCHES or field in PROGRAM_CHOICES or field == "category") and value == "default": value = ""
     if field == "env":
         tmp = {"setenv": p["env"]}
         e = set_value(tmp, "setenv", value)
@@ -171,7 +171,7 @@ def program_lines(cfg):
     for n, p in cfg["programs"].items():
         out.append(f"{n:<16} {p['exe']} {p['args']}".rstrip())
         if p["workdir"]: out.append(f"{'':<16} workdir {p['workdir']}")
-        out += [f"{'':<16} {k} {p[k]}" for k in (*PROGRAM_SWITCHES, *PROGRAM_CHOICES) if p[k]]
+        out += [f"{'':<16} {k} {p[k]}" for k in (*PROGRAM_SWITCHES, *PROGRAM_CHOICES, "category") if p[k]]
         if p["dir"] == "1": out.append(f"{'':<16} dir 1 (starts in its folder; saves there go to this prefix, the original is never changed)")
         out += [f"{'':<16} env {v}" for v in p["env"]]
     return out

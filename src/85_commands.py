@@ -524,9 +524,10 @@ def install_icon(name, prog, exe):
     return f"winecask-{name}--{prog}", ""
 
 
-def program_desktop_text(name, prog, script, icon="wine"):
+def program_desktop_text(name, prog, script, icon="wine", category=""):
     ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} launch {desktop_quote(name)} {desktop_quote(prog)}".replace("\\", "\\\\")
-    return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\nCategories=Game;\nStartupNotify=true\n"
+    cats = f"Categories={PROGRAM_CATEGORIES[category]};\n" if category else ""
+    return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\n{cats}StartupNotify=true\n"
 
 
 def drop_menu_entry(name, prog):
@@ -548,9 +549,10 @@ def cmd_menu(a):
         return
     if a[1] not in cfg["programs"]: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
     path, script = menu_path(name, a[1]), os.path.realpath(__file__)
-    if o.get("--dry-run"): print(f"# {path}\n{program_desktop_text(name, a[1], script)}", end=""); return
+    cat = cfg["programs"][a[1]]["category"]
+    if o.get("--dry-run"): print(f"# {path}\n{program_desktop_text(name, a[1], script, category=cat)}", end=""); return
     icon, why = install_icon(name, a[1], cfg["programs"][a[1]]["exe"])
-    text = program_desktop_text(name, a[1], script, icon)
+    text = program_desktop_text(name, a[1], script, icon, cat)
     os.makedirs(desktop_dir(), exist_ok=True)
     write_atomic(path, text)
     print(f"wrote {tilde(path)}")
@@ -615,7 +617,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | remove PROG | import KEY"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)
@@ -641,6 +643,7 @@ def cmd_program(a):
     else: die(usage)
     if err: die(err)
     save_conf(name, cfg)
+    if verb == "set" and rest[1] == "category" and os.path.exists(menu_path(name, rest[0])): cmd_menu([name, rest[0]])
 
 
 def cmd_fonts(a):

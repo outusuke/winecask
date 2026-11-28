@@ -592,6 +592,7 @@ def gui_load():
             cfg = load_conf(self.cur); e = set_program(cfg, name, field, value)
             if e: self.toast(e); return
             save_conf(self.cur, cfg); self.fill_programs(cfg)
+            if field == "category" and os.path.exists(menu_path(self.cur, name)): self.job("menu", self.cur, name)
 
         def program_dialog(self, name):
             cfg = load_conf(self.cur); p = cfg["programs"].get(name)
@@ -604,6 +605,9 @@ def gui_load():
             for key, title, vals in (("display", "Display", GUI_DISPLAYS), ("sync", "Synchronization", SYNC_MODES), ("winver", "Windows version", WINVERS)):
                 row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"Same as prefix ({cfg[key] or 'default'})", *vals]), selected=vals.index(p[key]) + 1 if p[key] in vals else 0)
                 row.connect("notify::selected", lambda r, _p, key=key, vals=vals: self.set_program_field(name, key, "" if r.get_selected() == 0 else vals[r.get_selected() - 1])); g.add(row)
+            cats = list(PROGRAM_CATEGORIES)
+            row = Adw.ComboRow(title="Menu category", subtitle="Where its application menu entry is listed", model=Gtk.StringList.new(["Other", *PROGRAM_CATEGORIES.values()]), selected=cats.index(p["category"]) + 1 if p["category"] else 0)
+            row.connect("notify::selected", lambda r, _p: self.set_program_field(name, "category", "" if r.get_selected() == 0 else cats[r.get_selected() - 1])); g.add(row)
             for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
                 row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)
                 row.connect("apply", lambda r, key=key: self.set_program_field(name, key, r.get_text().strip())); g.add(row)
