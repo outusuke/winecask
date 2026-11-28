@@ -706,6 +706,10 @@ class Commands(unittest.TestCase):
         found = S.overlay_folders("ovo"); d = S.saved_overview("ovo", found); d = S.saved_overview("ovo", found)
         self.assertEqual(sorted(os.listdir(d)), ["game", "game-2"]); self.assertEqual(sorted(os.readlink(f"{d}/{n}") for n in os.listdir(d)), sorted(f"{x['dir']}/upper" for x in found))
 
+    def test_doctor_rows_parse_the_printed_lines(self):
+        self.assertEqual(S.doctor_rows(["OK    bubblewrap 0.11", "WARN  no Wine", "stray line", "FAIL  can't make a sandbox", "NOTE  hidraw"]), [("OK", "bubblewrap 0.11"), ("WARN", "no Wine"), ("FAIL", "can't make a sandbox"), ("NOTE", "hidraw")])
+        self.assertEqual(S.doctor_rows(["winecask: oops"]), [])
+
     def test_saved_files_dialog_texts(self):
         real = tempfile.mkdtemp(dir=TMP); open(f"{real}/a.txt", "w").write("old"); S.ensure_overlay("ov5", real); up = f"{S.overlay_dir('ov5', real)}/upper"
         for n in ("a.txt", "b.txt"): open(f"{up}/{n}", "w").write("xyz")
@@ -1522,7 +1526,7 @@ class Gui(unittest.TestCase):
             w.runner_page_done(2, [{"source": "kron4ek", "name": "wine-11.10-amd64.tar.xz", "tag": "11.10", "size": 9 << 20}], None); self.assertEqual((len(w.rl_rows), w.rl_page), (4, 2))
             w.runner_page_done(3, [], None); self.assertFalse(w.rl_more.get_visible()); self.assertEqual((len(w.rl_rows), w.rl_page), (4, 2))
             w.runner_page_done(3, [], "offline"); self.assertTrue(w.rl_more.get_visible()); self.assertEqual(w.rl_page, 2)
-            w.rl_rows[1][1].emit("clicked"); w.runner_get("https://h/w.tar.xz"); w.runner_get("")
+            w.rl_rows[1][1].emit("clicked"); w.get_visible_dialog().force_close(); w.runner_get("https://h/w.tar.xz"); w.get_visible_dialog().force_close(); w.runner_get("")
             w.show_runner_list([], "Could not load the list"); self.assertTrue(w.rl_status.get_visible()); self.assertEqual(w.rl_status.get_label(), "Could not load the list"); self.assertEqual(w.rl_rows, [])
         finally: w.job = real
         self.assertEqual(seen, [("runner", "add", "kron4ek:wine-11.22-staging-amd64.tar.xz"), ("runner", "add", "https://h/w.tar.xz")])
@@ -1538,6 +1542,14 @@ class Gui(unittest.TestCase):
         try: find(w).button.emit("clicked")
         finally: w.job = real
         self.assertEqual(seen, [("run", "gui1", "start", "cmd")])
+
+    def test_14_doctor_and_downloads_are_native(self):
+        w = self.win; self.select("gui1"); calls = []; real = w.job; w.job = lambda *a, **k: calls.append((a, k))
+        try:
+            w.runner_get("kron4ek:wine-11.22-staging-amd64.tar.xz"); d = w.get_visible_dialog(); self.assertEqual(d.get_heading(), "Downloading Wine build")
+            (args, kw), = calls; kw["on_line"]("40%"); self.assertEqual(d.get_extra_child().get_fraction(), 0.4); kw["then"](); self.assertIsNone(w.get_visible_dialog())
+        finally: w.job = real
+        w.doctor_dialog([("OK", "fine"), ("WARN", "no Wine")]); d = w.get_visible_dialog(); self.assertEqual((d.get_heading(), d.get_body()), ("Doctor", "1 thing to look at")); d.force_close()
 
     def test_14_saved_files_are_announced_while_the_job_runs(self):
         w = self.win; self.select("gui1"); calls = []; real, argv, poll = w.toast, S.gui_argv, S.LIVE_POLL

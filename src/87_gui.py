@@ -46,6 +46,14 @@ SAVED_KINDS = {"new": ("New file", "document-new-symbolic"), "replaces": ("Repla
                "deleted": ("Deleted by the program, stays in the folder", "user-trash-symbolic")}
 
 
+DOCTOR_ICONS = {"OK": "object-select-symbolic", "NOTE": "dialog-information-symbolic", "WARN": "dialog-warning-symbolic", "FAIL": "dialog-error-symbolic"}
+
+
+def doctor_rows(lines):
+    """[(OK | NOTE | WARN | FAIL, text)] from the lines 'winecask doctor' printed."""
+    return [(m[1], m[2]) for m in (re.match(r"(OK|NOTE|WARN|FAIL)\s+(.*)", l) for l in lines) if m]
+
+
 def saved_groups(found, now=None):
     """[(title, detail, kind, path)] for the Review list: everything inside a subfolder is one entry, so thousands of files stay a short list."""
     now = now or time.time(); out = []
@@ -416,7 +424,25 @@ def gui_load():
         def runner_get(self, spec, dialog=None):
             if not spec: return
             if dialog: dialog.close()
-            self.job("runner", "add", spec, then=self.reload_runners)
+            bar = Gtk.ProgressBar(show_text=True, text="Starting…", margin_top=6)
+            d = Adw.AlertDialog(heading="Downloading Wine build", body=spec.partition(":")[2] or os.path.basename(spec)); d.set_extra_child(bar)
+            d.add_response("hide", "Hide"); d.set_close_response("hide"); shown = {"on": True}; d.connect("closed", lambda _d: shown.update(on=False))
+            def progress(text):
+                m = re.fullmatch(r"(\d+)%", text.strip())
+                if m: bar.set_fraction(int(m[1]) / 100); bar.set_text(f"{m[1]}%")
+            def done():
+                if shown["on"]: d.force_close()
+                self.reload_runners()
+            d.present(self); self.job("runner", "add", spec, then=done, on_line=progress)
+
+        def doctor_dialog(self, rows):
+            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+            for st, text in rows:
+                r = Adw.ActionRow(title=text, use_markup=False); r.add_prefix(Gtk.Image(icon_name=DOCTOR_ICONS[st])); lst.append(r)
+            bad = sum(1 for st, _ in rows if st in ("WARN", "FAIL"))
+            d = Adw.AlertDialog(heading="Doctor", body=f"{plural(bad, 'thing')} to look at" if bad else "Everything looks fine")
+            d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=360, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            d.add_response("close", "Close"); d.set_close_response("close"); d.present(self)
 
         def on_winver(self, row, _p): self.set_conf("winver", "" if row.get_selected() == 0 else WINVERS[row.get_selected() - 1])
         def on_text(self, row, key): self.set_conf(key, row.get_text().strip())
@@ -731,9 +757,8 @@ def gui_load():
             buf = self.log_view.get_buffer(); buf.insert(buf.get_end_iter(), text)
             self.log_view.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
 
-        def job(self, *args, then=None, ok=None, report=None):
+        def job(self, *args, then=None, ok=None, report=None, on_line=None):
             self.log(f"$ winecask {' '.join(args)}\n")
-            if args[0] != "dir": self.expander.set_expanded(True)
             try: p = Gio.Subprocess.new(gui_argv(*args), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
             except GLib.Error as e: self.toast(str(e)); return
             self.busy += 1; self.spinner.start()
@@ -754,10 +779,12 @@ def gui_load():
                 if rc and args[0] == "run" and "--dir" not in args: self.log("hint: if the program can't find its own files, run it again with 'Start in the program's folder'\n")
                 for h in gui_hints("\n".join(seen)) if args[0] in ("run", "launch", "install") else []: self.log(f"hint: {h}\n")
                 again = with_wine_errors(args) if rc else None
-                if again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
+                rows = doctor_rows(seen) if args[0] == "doctor" else []
+                if rows: self.doctor_dialog(rows)
+                elif again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
                 elif args[0] == "dir" and rc == 0: (report or (lambda lines: self.toast(dir_result_text(lines))))(seen)
-                else: self.toast(f"{args[0]} finished" if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
-                if rc and args[0] == "dir": self.expander.set_expanded(True)
+                else: self.toast(("Wine build added" if args[:2] == ("runner", "add") else f"{args[0]} finished") if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
+                if (rc or any(a.startswith("--debug") for a in args)) and not rows: self.expander.set_expanded(True)
                 after = overlay_summary(n0) if before is not None else None
                 if after and after != before and n0 == self.cur and not live["told"]: saved_toast()
                 if ok and rc == 0: ok()
@@ -769,6 +796,7 @@ def gui_load():
                 if text is None: p.wait_async(None, end); return
                 self.log(text + "\n")
                 if len(seen) < 20000: seen.append(text)
+                if on_line: on_line(text)
                 stream.read_line_async(GLib.PRIORITY_DEFAULT, None, line)
             out.read_line_async(GLib.PRIORITY_DEFAULT, None, line)
 
