@@ -1543,6 +1543,9 @@ class Gui(unittest.TestCase):
         finally: w.job = real
         self.assertEqual(seen, [("run", "gui1", "start", "cmd")])
 
+    def test_14_output_panel_waits_for_output(self):
+        w = type(self.win)(self.app); self.assertEqual((w.expander.get_visible(), w.expander.get_expanded()), (False, False)); w.log("x\n"); self.assertEqual((w.expander.get_visible(), w.expander.get_expanded()), (True, False)); w.destroy()
+
     def test_14_doctor_and_downloads_are_native(self):
         w = self.win; self.select("gui1"); calls = []; real = w.job; w.job = lambda *a, **k: calls.append((a, k))
         try:

@@ -1910,7 +1910,7 @@ def gui_load():
             self.log_view = Gtk.TextView(editable=False, monospace=True, cursor_visible=False, top_margin=6, left_margin=8)
             copy = Gtk.Button(label="Copy", css_classes=["flat"], tooltip_text="Copy the output"); copy.connect("clicked", self.on_copy)
             head = Gtk.Box(spacing=12); head.append(Gtk.Label(label="Output")); head.append(copy)
-            self.expander = Gtk.Expander(label_widget=head, expanded=True, child=Gtk.ScrolledWindow(child=self.log_view, min_content_height=150), margin_start=12, margin_end=12, margin_bottom=6)
+            self.expander = Gtk.Expander(label_widget=head, expanded=False, visible=False, child=Gtk.ScrolledWindow(child=self.log_view, min_content_height=150), margin_start=12, margin_end=12, margin_bottom=6)
             self.stack = Gtk.Stack()
             self.stack.add_named(self.build_page(), "page")
             self.stack.add_named(Adw.StatusPage(title="No prefixes yet", description="Press + to make one", icon_name="applications-games-symbolic"), "empty")
@@ -2466,7 +2466,7 @@ def gui_load():
             self.toasts.add_toast(t)
 
         def log(self, text):
-            buf = self.log_view.get_buffer(); buf.insert(buf.get_end_iter(), text)
+            self.expander.set_visible(True); buf = self.log_view.get_buffer(); buf.insert(buf.get_end_iter(), text)
             self.log_view.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
 
         def job(self, *args, then=None, ok=None, report=None, on_line=None):
