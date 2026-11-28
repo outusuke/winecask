@@ -114,6 +114,12 @@ def runner_releases(source, opener=None):
     return out
 
 
+def build_fits(name, machine):
+    """False for builds made for another kind of computer (32-bit x86 or ARM on an x86_64 machine); archives that name no architecture pass."""
+    if machine == "x86_64": return not re.search(r"arm64|aarch64|x86([-.]|$)", name)
+    return True
+
+
 def runner_fetch(spec, name=None, opener=None):
     """Download a Wine build (an https link, or SOURCE:FILE as 'winecask runner available' prints it) and unpack it like runner_add. Runs on the host, outside the sandbox."""
     sha = None

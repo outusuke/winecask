@@ -520,7 +520,14 @@ def cmd_runner(a):
     elif a[0] == "add" and 2 <= len(a) <= 3:
         link = "://" in a[1] or (":" in a[1] and not os.path.exists(a[1]))
         print((runner_fetch if link else runner_add)(a[1], a[2] if len(a) == 3 else None))
-    elif a[0] == "available" and len(a) <= 2:
-        for s in a[1:] or RUNNER_SOURCES:
-            for r in runner_releases(s): print(f"{s}:{r['name']:<54} {r['size'] >> 20:>5} MiB  {r['tag']}")
-    else: die("usage: winecask runner list | available [SOURCE] | add ARCHIVE|URL|SOURCE:FILE [NAME]")
+    elif a[0] == "available":
+        o, rest = parse_args(a[1:], ("--json", "--all"))
+        if len(rest) > 1: die("usage: winecask runner available [--all] [--json] [SOURCE]")
+        items = []
+        for s in rest or RUNNER_SOURCES:
+            try: items += [{**r, "source": s} for r in runner_releases(s) if o.get("--all") or build_fits(r["name"], platform.machine())]
+            except SystemExit:
+                if rest: raise
+        if o.get("--json"): print(json.dumps(items))
+        for r in [] if o.get("--json") else items: print(f"{r['source']}:{r['name']:<54} {r['size'] >> 20:>5} MiB  {r['tag']}")
+    else: die("usage: winecask runner list | available [--all] [SOURCE] | add ARCHIVE|URL|SOURCE:FILE [NAME]")

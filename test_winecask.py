@@ -507,6 +507,11 @@ class RunnerDownload(unittest.TestCase):
         h = S.HttpsOnly(); req = urllib.request.Request("https://x/a")
         with self.assertRaises(urllib.error.URLError): h.redirect_request(req, None, 302, "Found", {}, "http://evil/a")
 
+    def test_builds_for_other_computers_are_hidden(self):
+        for n, want in (("wine-11-amd64.tar.xz", True), ("wine-11-x86.tar.xz", False), ("wine-proton-11-x86.tar.xz", False), ("wine-11-arm64.tar.xz", False), ("GE-Proton10-1.tar.gz", True), ("wine-11-amd64-wow64.tar.xz", True)):
+            self.assertEqual(S.build_fits(n, "x86_64"), want, n)
+        self.assertTrue(S.build_fits("wine-11-x86.tar.xz", "i686"))
+
     def test_proton_layout_is_found(self):
         w = fake_runner(f"{S.RUNNERS}/proton-1/files"); self.assertEqual(S.wine_in(f"{S.RUNNERS}/proton-1"), w)
         self.assertEqual(S.resolve_runner("proton-1"), (w, f"{S.RUNNERS}/proton-1/files")); self.assertIn("proton-1", S.list_runners())
@@ -514,7 +519,11 @@ class RunnerDownload(unittest.TestCase):
     def test_command_lists_and_dispatches(self):
         old = S.runner_releases, S.runner_fetch; self.addCleanup(lambda: (setattr(S, "runner_releases", old[0]), setattr(S, "runner_fetch", old[1])))
         S.runner_releases = lambda s, opener=None: [{"tag": "11.0", "name": "w.tar.xz", "size": 5 << 20, "url": "u", "sha256": None}]
-        out = quiet(S.cmd_runner, ["available", "kron4ek"])[1]; self.assertIn("kron4ek:w.tar.xz", out); self.assertIn("5 MiB", out)
+        S.runner_releases = lambda s, opener=None: [{"tag": "11.0", "name": "w.tar.xz", "size": 5 << 20, "url": "u", "sha256": None}, {"tag": "11.0", "name": "w-x86.tar.xz", "size": 1 << 20, "url": "u", "sha256": None}]
+        self.addCleanup(setattr, S.platform, "machine", S.platform.machine); S.platform.machine = lambda: "x86_64"
+        out = quiet(S.cmd_runner, ["available", "kron4ek"])[1]; self.assertIn("kron4ek:w.tar.xz", out); self.assertIn("5 MiB", out); self.assertNotIn("x86", out)
+        self.assertIn("kron4ek:w-x86.tar.xz", quiet(S.cmd_runner, ["available", "--all", "kron4ek"])[1])
+        js = json.loads(quiet(S.cmd_runner, ["available", "--json"])[1]); self.assertEqual({r["source"] for r in js}, set(S.RUNNER_SOURCES)); self.assertEqual({r["name"] for r in js}, {"w.tar.xz"})
         got = []; S.runner_fetch = lambda spec, name=None: got.append((spec, name)) or "/r/x"
         quiet(S.cmd_runner, ["add", "kron4ek:w.tar.xz", "n"]); quiet(S.cmd_runner, ["add", "https://h/w.tar.xz"])
         self.assertEqual(got, [("kron4ek:w.tar.xz", "n"), ("https://h/w.tar.xz", None)])
@@ -1369,10 +1378,18 @@ class Gui(unittest.TestCase):
 
     def test_16_wine_build_downloads_go_through_the_command(self):
         w = self.win; self.select("gui1"); seen = []; real = w.job; w.job = lambda *a, **k: seen.append(a)
+        fake_runner(f"{S.RUNNERS}/have-1")
+        items = [{"source": "kron4ek", "name": n, "tag": "11.22", "size": 90 << 20} for n in ("wine-11.22-amd64.tar.xz", "wine-11.22-staging-amd64.tar.xz", "have-1.tar.xz")]
         try:
-            w.runner_answer("list", ""); w.runner_answer("go", "kron4ek:w.tar.xz"); w.runner_answer("go", ""); w.runner_answer("cancel", "x")
+            w.build_runner_dialog(); self.assertTrue(w.rl_status.get_visible()); w.show_runner_list(items)
+            self.assertEqual(len(w.rl_rows), 3); self.assertTrue(w.rl_list.get_visible()); self.assertFalse(w.rl_status.get_visible())
+            self.assertEqual([b.get_label() for _r, b, _s in w.rl_rows], ["Download", "Download", "Installed"]); self.assertFalse(w.rl_rows[2][1].get_sensitive())
+            w.rl_search.set_text("staging"); self.assertEqual([r.get_title() for r, _b, _s in w.rl_rows if w.runner_match(r)], ["wine-11.22-staging-amd64.tar.xz"])
+            w.rl_search.set_text(""); self.assertEqual(sum(w.runner_match(r) for r, _b, _s in w.rl_rows), 3)
+            w.rl_rows[1][1].emit("clicked"); w.runner_get("https://h/w.tar.xz"); w.runner_get("")
+            w.show_runner_list([], "Could not load the list"); self.assertTrue(w.rl_status.get_visible()); self.assertEqual(w.rl_status.get_label(), "Could not load the list"); self.assertEqual(w.rl_rows, [])
         finally: w.job = real
-        self.assertEqual(seen, [("runner", "available"), ("runner", "add", "kron4ek:w.tar.xz")])
+        self.assertEqual(seen, [("runner", "add", "kron4ek:wine-11.22-staging-amd64.tar.xz"), ("runner", "add", "https://h/w.tar.xz")])
 
     def test_14_saved_files_are_announced_while_the_job_runs(self):
         w = self.win; self.select("gui1"); calls = []; real, argv, poll = w.toast, S.gui_argv, S.LIVE_POLL

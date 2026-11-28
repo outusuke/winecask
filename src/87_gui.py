@@ -182,7 +182,7 @@ def gui_load():
             self.runner_row = Adw.ComboRow(title="Wine to use", subtitle="Wine from your system, or a build you added", model=Gtk.StringList.new(["System Wine"]))
             self.runner_row.connect("notify::selected", self.on_runner); build.add(self.runner_row)
             self.action_row(build, "Add a build from a file", "A Wine build archive (.tar.xz, .tar.gz, .tar.bz2) you downloaded; it appears in the list above", "Choose…", self.pick_runner)
-            self.action_row(build, "Download a build", "From a link, or kron4ek:FILE / ge-proton:FILE; uses the network", "Download…", self.download_runner)
+            self.action_row(build, "Download a build", "Pick one from a list (Kron4ek, GE-Proton) or paste a link; uses the network", "Download…", self.download_runner)
             wine, launch = self.group(sets, "Wine", "Used on every run (winecask run has flags for a single run)"), self.group(sets, "Start")
             self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
             self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
@@ -282,16 +282,50 @@ def gui_load():
                 if gf.get_path(): self.job("runner", "add", gf.get_path(), then=self.reload_runners)
             Gtk.FileDialog(title="Choose a Wine build archive", filters=fs).open(self, None, done)
 
-        def download_runner(self):
-            d = Adw.AlertDialog(heading="Download a Wine build?", body="Enter an https:// link to a .tar.xz or .tar.gz archive, or SOURCE:FILE (kron4ek, ge-proton). It is downloaded on this computer, outside the sandbox. The checksum is checked only when the source publishes one. 'Show available' lists the files in Output.")
-            e = Gtk.Entry(placeholder_text="https://… or kron4ek:wine-….tar.xz", activates_default=True); d.set_extra_child(e)
-            d.add_response("cancel", "Cancel"); d.add_response("list", "Show available"); d.add_response("go", "Download")
-            d.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED); d.set_default_response("go"); d.set_close_response("cancel")
-            d.choose(self, None, lambda dl, res: self.runner_answer(dl.choose_finish(res), e.get_text().strip()))
+        def build_runner_dialog(self):
+            d = Adw.Dialog(title="Download a Wine build", content_width=560, content_height=640)
+            tv = Adw.ToolbarView(); tv.add_top_bar(Adw.HeaderBar())
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+            box.append(Gtk.Label(label="Downloaded on this computer, outside the sandbox. The checksum is checked when the source publishes one.", wrap=True, xalign=0, css_classes=["dim-label"]))
+            self.rl_search = Gtk.SearchEntry(placeholder_text="Filter, e.g. staging or proton"); box.append(self.rl_search)
+            self.rl_status = Gtk.Label(label="Loading the list…", css_classes=["dim-label"], wrap=True); box.append(self.rl_status)
+            self.rl_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], visible=False)
+            self.rl_list.set_filter_func(self.runner_match)
+            self.rl_search.connect("search-changed", lambda _e: self.rl_list.invalidate_filter())
+            sc = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER); sc.set_child(self.rl_list); box.append(sc)
+            other = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+            e = Adw.EntryRow(title="Or paste a link (https://…tar.xz)", show_apply_button=True); e.connect("apply", lambda r: self.runner_get(r.get_text().strip(), d)); other.append(e); box.append(other)
+            tv.set_content(box); d.set_child(tv); self.rl_dialog = d; self.rl_rows = []
+            return d
 
-        def runner_answer(self, response, text):
-            if response == "list": self.job("runner", "available")
-            elif response == "go" and text: self.job("runner", "add", text, then=self.reload_runners)
+        def runner_match(self, row):
+            return self.rl_search.get_text().strip().lower() in (row.get_title() + " " + row.get_subtitle()).lower()
+
+        def show_runner_list(self, items, problem=None):
+            for r, _b, _s in self.rl_rows: self.rl_list.remove(r)
+            self.rl_rows = []; have = list_runners()
+            for it in items:
+                spec = f"{it['source']}:{it['name']}"
+                r = Adw.ActionRow(title=it["name"], subtitle=f"{it['tag']} · {it['size'] >> 20} MiB · {it['source']}", title_lines=1)
+                b = Gtk.Button(label="Installed" if archive_name(it["name"]) in have else "Download", valign=Gtk.Align.CENTER, sensitive=archive_name(it["name"]) not in have)
+                b.connect("clicked", lambda _b, sp=spec: self.runner_get(sp, self.rl_dialog)); r.add_suffix(b); self.rl_list.append(r); self.rl_rows.append((r, b, spec))
+            self.rl_list.set_visible(bool(items)); self.rl_status.set_visible(not items)
+            self.rl_status.set_label(problem or ("Nothing found for this computer" if not items else ""))
+
+        def download_runner(self):
+            d = self.build_runner_dialog(); d.present(self)
+            try: p = Gio.Subprocess.new(gui_argv("runner", "available", "--json"), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+            except GLib.Error as e: self.show_runner_list([], str(e)); return
+            def done(pr, res):
+                try: _ok, out, err = pr.communicate_utf8_finish(res); items = json.loads(out) if out.strip() else []
+                except (GLib.Error, ValueError) as e: out, err, items = "", str(e), []
+                if self.rl_dialog is d: self.show_runner_list(items, (err.strip().splitlines() or ["Could not load the list"])[-1] if err.strip() and not items else None)
+            p.communicate_utf8_async(None, None, done)
+
+        def runner_get(self, spec, dialog=None):
+            if not spec: return
+            if dialog: dialog.close()
+            self.job("runner", "add", spec, then=self.reload_runners)
 
         def on_winver(self, row, _p): self.set_conf("winver", "" if row.get_selected() == 0 else WINVERS[row.get_selected() - 1])
         def on_text(self, row, key): self.set_conf(key, row.get_text().strip())
