@@ -61,30 +61,30 @@ def program_tags(p):
 
 
 def saved_groups(found, now=None):
-    """[(title, detail, kind, path)] for the Review list: everything inside a subfolder is one entry, so thousands of files stay a short list."""
+    """[(title, detail, kind, path, folder)] for the Review list: everything inside a subfolder is one entry, so thousands of files stay a short list."""
     now = now or time.time(); out = []
     for x in found:
         tops = {}
         for item in overlay_files(x): tops.setdefault(item[0].split("/", 1)[0], []).append(item)
-        where = [tilde(x["folder"])] if len(found) > 1 else []
+        folder = tilde(x["folder"])
         for top, items in tops.items():
             path = f"{x['dir']}/upper/{top}"
             if len(items) == 1 and items[0][0] == top:
                 _, kind, size, mtime = items[0]
-                parts = [SAVED_KINDS[kind][0]] + ([fmt_size(size)] if kind != "deleted" else []) + [f"{fmt_age(max(0, int(now - mtime)))} ago"] + where
-                out.append((top, " · ".join(parts), kind, path)); continue
+                parts = [SAVED_KINDS[kind][0]] + ([fmt_size(size)] if kind != "deleted" else []) + [f"{fmt_age(max(0, int(now - mtime)))} ago"]
+                out.append((top, " · ".join(parts), kind, path, folder)); continue
             kinds = [i[1] for i in items]; saved = [i for i in items if i[1] != "deleted"]
             kind = "replaces" if "replaces" in kinds else "new" if "new" in kinds else "deleted"
             parts = ([plural(len(saved), "file"), fmt_size(sum(i[2] for i in saved))] if saved else []) + ([f"replaces {plural(kinds.count('replaces'), 'file')}"] if "replaces" in kinds else [])
-            parts += ([f"{kinds.count('deleted')} deleted"] if "deleted" in kinds else []) + [f"newest {fmt_age(max(0, int(now - max(i[3] for i in items))))} ago"] + where
-            out.append((top + "/", " · ".join(parts), kind, path))
+            parts += ([f"{kinds.count('deleted')} deleted"] if "deleted" in kinds else []) + [f"newest {fmt_age(max(0, int(now - max(i[3] for i in items))))} ago"]
+            out.append((top + "/", " · ".join(parts), kind, path, folder))
     return out
 
 
 def saved_files_rows(found, limit=200, now=None):
-    """[(name, detail, kind)] for the list in the Review window."""
-    rows = [g[:3] for g in saved_groups(found, now)]
-    return rows[:limit] + ([(f"and {len(rows) - limit} more", "", None)] if len(rows) > limit else [])
+    """[(name, detail, kind, folder)] for the list in the Review window."""
+    rows = [g[:3] + g[4:] for g in saved_groups(found, now)]
+    return rows[:limit] + ([(f"and {len(rows) - limit} more", "", None, None)] if len(rows) > limit else [])
 
 
 def saved_file_paths(found, limit=200):
@@ -104,8 +104,8 @@ def saved_overview(name, found):
 
 def saved_files_body(found):
     replaces = sum(1 for x in found for i in overlay_files(x) if i[1] == "replaces")
-    text = ("Programs started in their own folder saved these files in the prefix; the original folders are unchanged. "
-            + (f"Copy replaces {plural(replaces, 'file')} already in the folder; they are kept for {UNDO_MINUTES} minutes so you can undo." if replaces else f"Copy adds them to the folder; you can undo it for {UNDO_MINUTES} minutes.")
+    text = ("Programs started in their own folder changed these files. The real folders stay untouched until you apply them. "
+            + (f"Applying replaces {plural(replaces, 'file')} already in the folder; you can undo for {UNDO_MINUTES} minutes." if replaces else f"Applying adds them to the folder; you can undo it for {UNDO_MINUTES} minutes.")
             + (" Files the program deleted stay in the folder." if any(x["gone"] for x in found) else ""))
     return f"{tilde(found[0]['folder'])}\n\n{text}" if len(found) == 1 else text
 
@@ -291,9 +291,9 @@ def gui_load():
             self.env_rows = []
             self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add(self.env_add)
             g = self.group(sets, "Danger")
-            self.action_row(g, "Files saved by programs", "Programs started in their own folder save into this prefix, not the original folder. Review them, then copy or discard", "Review…", self.overlay_dialog)
-            self.action_row(g, "Reset", "Delete the Wine prefix, the program's saved data and its saved changes in program folders; settings stay", "Reset…", lambda: self.confirm("Reset", "reset", False))
-            self.action_row(g, "Remove", "Reset, then forget this prefix and its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
+            self.action_row(g, "Files saved by programs", "Files programs saved while running in their own folder. Review them, then copy them into the real folder or discard them", "Review…", self.overlay_dialog)
+            self.action_row(g, "Reset", "Start over: deletes the Wine prefix, installed programs and everything saved here. Settings are kept", "Reset…", lambda: self.confirm("Reset", "reset", False))
+            self.action_row(g, "Remove", "Deletes this prefix completely, including its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
 
             self.switch_rows(self.group(box, "Access", "What the program may use"), ("net", "gpu", "sound", "dir"))
             g = self.group(box, "Display")
@@ -733,9 +733,12 @@ def gui_load():
                 d = Adw.AlertDialog(heading="Undo the last copy?", body=undo_text(u)); d.add_response("close", "Close"); d.add_response("undo", "Undo copy")
                 d.set_default_response("close"); d.set_close_response("close")
                 d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "undo" and self.job("dir", "--yes", n, "undo", then=self.refresh)); return
-            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE); rows = saved_files_rows(found)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12); lst = prev = None; rows = saved_files_rows(found)
             paths = saved_file_paths(found)
-            for i, (title, sub, kind) in enumerate(rows):
+            for i, (title, sub, kind, folder) in enumerate(rows):
+                if lst is None or (len(found) > 1 and folder and folder != prev):
+                    if len(found) > 1: box.append(Gtk.Label(label=folder, xalign=0, wrap=True, css_classes=["heading"]))
+                    lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE); box.append(lst); prev = folder
                 r = Adw.ActionRow(title=title, subtitle=sub, use_markup=False)
                 if kind: r.add_prefix(Gtk.Image(icon_name=SAVED_KINDS[kind][1]))
                 if kind in ("new", "replaces"):
@@ -743,8 +746,8 @@ def gui_load():
                     b.connect("clicked", lambda _b, p=paths[i]: self.open_path(p)); r.add_suffix(b)
                 lst.append(r)
             d = Adw.AlertDialog(heading=f"Files saved by programs in {n}", body=saved_files_body(found))
-            d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
-            d.add_response("close", "Close"); d.add_response("show", "Show files"); d.add_response("clear", "Discard"); d.add_response("recover", "Copy to folder" if len(found) == 1 else "Copy to folders")
+            d.set_extra_child(Gtk.ScrolledWindow(child=box, propagate_natural_height=True, max_content_height=280, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            d.add_response("close", "Close"); d.add_response("show", "Show files"); d.add_response("clear", "Discard changes"); d.add_response("recover", "Apply changes")
             d.set_response_appearance("clear", Adw.ResponseAppearance.DESTRUCTIVE); d.set_response_appearance("recover", Adw.ResponseAppearance.SUGGESTED)
             d.set_default_response("close"); d.set_close_response("close")
             folder = found[0]["folder"] if len(found) == 1 else None

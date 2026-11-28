@@ -721,8 +721,14 @@ class Commands(unittest.TestCase):
         os.makedirs(f"{up}/puz"); open(f"{up}/top.db", "w").write("x")
         for n in (1, 2, 3): open(f"{up}/puz/{n}.csv", "w").write("xyz")
         found = S.overlay_folders("ovg"); t = max(os.stat(f"{up}/puz/{n}.csv").st_mtime for n in (1, 2, 3))
-        self.assertEqual(S.saved_files_rows(found, now=t + 90), [("puz/", "3 files · 1 KiB · replaces 1 file · newest 1 min ago", "replaces"), ("top.db", "New file · 1 KiB · 1 min ago", "new")])
+        self.assertEqual(S.saved_files_rows(found, now=t + 90), [("puz/", "3 files · 1 KiB · replaces 1 file · newest 1 min ago", "replaces", S.tilde(real)), ("top.db", "New file · 1 KiB · 1 min ago", "new", S.tilde(real))])
         self.assertEqual(S.saved_file_paths(found), [f"{up}/puz", f"{up}/top.db"]); self.assertIn("replaces 1 file already", S.saved_files_body(found))
+
+    def test_saved_files_rows_name_each_folder_once_not_in_every_row(self):
+        a, b = (tempfile.mkdtemp(dir=TMP) for _ in range(2))
+        for d in (a, b): S.ensure_overlay("ovf", d); open(f"{S.overlay_dir('ovf', d)}/upper/n.txt", "w").write("x")
+        rows = S.saved_files_rows(S.overlay_folders("ovf"))
+        self.assertEqual(sorted(r[3] for r in rows), sorted(S.tilde(d) for d in (a, b))); self.assertFalse(any("~" in r[1] for r in rows))
 
     def test_saved_overview_is_one_folder_of_links(self):
         a, b = (tempfile.mkdtemp(dir=TMP) for _ in range(2)); [os.makedirs(f"{d}/game") for d in (a, b)]
@@ -740,11 +746,11 @@ class Commands(unittest.TestCase):
         found = S.overlay_folders("ov5"); t = os.stat(f"{up}/a.txt").st_mtime
         self.assertEqual([f[:2] for f in S.overlay_files(found[0])], [("a.txt", "replaces"), ("b.txt", "new")])
         rows = S.saved_files_rows(found, now=t + 90)
-        self.assertEqual(rows, [("a.txt", "Replaces a file in the folder · 1 KiB · 1 min ago", "replaces"), ("b.txt", "New file · 1 KiB · 1 min ago", "new")])
-        self.assertEqual(S.saved_files_rows(found, limit=1, now=t)[1], ("and 1 more", "", None))
+        self.assertEqual(rows, [("a.txt", "Replaces a file in the folder · 1 KiB · 1 min ago", "replaces", S.tilde(real)), ("b.txt", "New file · 1 KiB · 1 min ago", "new", S.tilde(real))])
+        self.assertEqual(S.saved_files_rows(found, limit=1, now=t)[1], ("and 1 more", "", None, None))
         self.assertEqual(S.saved_file_paths(found), [f"{up}/a.txt", f"{up}/b.txt"]); self.assertEqual(S.saved_file_paths(found, limit=1), [f"{up}/a.txt"])
         body = S.saved_files_body(found); self.assertIn(S.tilde(real), body); self.assertIn("replaces 1 file already in the folder", body); self.assertIn("10 minutes", body); self.assertNotIn("deleted stay", body)
-        self.assertIn("deleted stay", S.saved_files_body([dict(found[0], gone=1)])); os.unlink(f"{real}/a.txt"); self.assertIn("Copy adds them", S.saved_files_body(found))
+        self.assertIn("deleted stay", S.saved_files_body([dict(found[0], gone=1)])); os.unlink(f"{real}/a.txt"); self.assertIn("Applying adds them", S.saved_files_body(found))
         self.assertEqual((S.plural(1, "file"), S.plural(2, "file"), S.fmt_size(0), S.fmt_size(300), S.fmt_size(5 << 20)), ("1 file", "2 files", "0 KiB", "1 KiB", "5.0 MiB"))
         self.assertEqual(S.dir_result_text(["recovered 1 file(s)"], "/g"), "Copied 1 file to /g.")
         self.assertEqual(S.dir_result_text(["winecask: /g: 1 deleted file(s) were not deleted in the real folder", "recovered 3 file(s)"]), "Copied 3 files to their program folders. Deleted files were not deleted there.")
