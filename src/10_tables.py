@@ -64,7 +64,8 @@ SYNC_DEVICE = ("auto", "ntsync")
 DXVK_DLLS = ("d3d9", "d3d10core", "d3d11", "dxgi")
 VKD3D_DLLS = ("d3d12", "d3d12core")
 # Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
-PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?"}
+PROGRAM_SWITCHES = ("dxvk", "vkd3d", "mangohud")
+PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES}}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
 RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--debug"), ("--env",))
 OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--debug": "winedebug"}

@@ -150,6 +150,7 @@ def set_program(cfg, prog, field, value):
     if not name_ok(prog): return f"'{prog}' is not a usable program name"
     if field != "env" and field not in PROGRAM_TEXTS: return f"unknown program field '{field}'; known: {', '.join(list(PROGRAM_TEXTS) + ['env'])}"
     p = copy.deepcopy(cfg["programs"].get(prog) or {**{k: "" for k in PROGRAM_TEXTS}, "env": []})
+    if field in PROGRAM_SWITCHES and value == "default": value = ""
     if field == "env":
         tmp = {"setenv": p["env"]}
         e = set_value(tmp, "setenv", value)
@@ -170,14 +171,17 @@ def program_lines(cfg):
     for n, p in cfg["programs"].items():
         out.append(f"{n:<16} {p['exe']} {p['args']}".rstrip())
         if p["workdir"]: out.append(f"{'':<16} workdir {p['workdir']}")
+        out += [f"{'':<16} {k} {p[k]}" for k in PROGRAM_SWITCHES if p[k]]
         if p["dir"] == "1": out.append(f"{'':<16} dir 1 (starts in its folder; saves there go to this prefix, the original is never changed)")
         out += [f"{'':<16} env {v}" for v in p["env"]]
     return out
 
 
 def program_cfg(cfg, prog):
-    """The prefix settings as this saved program runs: its variables on top of the prefix's, its workdir instead."""
+    """The prefix settings as this saved program runs: its variables on top of the prefix's, its workdir and its DXVK, VKD3D and MangoHud choices instead."""
     c = copy.deepcopy(cfg)
+    for k in PROGRAM_SWITCHES:
+        if prog[k]: c[k] = prog[k] == "1"
     for v in prog["env"]: set_value(c, "setenv", v)
     if prog["workdir"]: c["workdir"] = prog["workdir"]
     return c

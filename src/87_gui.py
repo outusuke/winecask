@@ -54,6 +54,12 @@ def doctor_rows(lines):
     return [(m[1], m[2]) for m in (re.match(r"(OK|NOTE|WARN|FAIL)\s+(.*)", l) for l in lines) if m]
 
 
+def program_tags(p):
+    """Short text for a saved program's own DXVK, VKD3D and MangoHud choices, e.g. 'MangoHud on'."""
+    names = {k: title for k, title, _s in GUI_RUN_SWITCHES}
+    return ", ".join(f"{names[k]} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_SWITCHES if p[k])
+
+
 def saved_groups(found, now=None):
     """[(title, detail, kind, path)] for the Review list: everything inside a subfolder is one entry, so thousands of files stay a short list."""
     now = now or time.time(); out = []
@@ -473,9 +479,10 @@ def gui_load():
             for r in self.prog_rows + [self.prog_add]: self.prog_group.remove(r)
             self.prog_rows = []
             for n, p in cfg["programs"].items():
-                r = Adw.ActionRow(title=n, subtitle=f"{p['exe']} {p['args']}".strip(), use_markup=False)
+                r = Adw.ActionRow(title=n, subtitle="\n".join(x for x in (f"{p['exe']} {p['args']}".strip(), program_tags(p)) if x), use_markup=False)
                 run = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); run.connect("clicked", lambda _b, n=n: self.job("launch", self.cur, n))
-                r.add_suffix(run); r.add_suffix(self.trash(lambda n=n: self.on_prog_del(n)))
+                opts = Gtk.Button(icon_name="emblem-system-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Options for this program", css_classes=["flat"]); opts.connect("clicked", lambda _b, n=n: self.program_dialog(n))
+                r.add_suffix(run); r.add_suffix(opts); r.add_suffix(self.trash(lambda n=n: self.on_prog_del(n)))
                 self.prog_group.add(r); self.prog_rows.append(r)
             self.prog_group.add(self.prog_add)
 
@@ -548,6 +555,22 @@ def gui_load():
             for tok in opts["env"].split(): e = e or set_program(cfg, name, "env", tok)
             if e: self.toast(e); return
             save_conf(self.cur, cfg); self.fill_programs(cfg); self.toast(f"Saved as {name}")
+
+        def set_program_field(self, name, field, value):
+            cfg = load_conf(self.cur); e = set_program(cfg, name, field, value)
+            if e: self.toast(e); return
+            save_conf(self.cur, cfg); self.fill_programs(cfg)
+
+        def program_dialog(self, name):
+            cfg = load_conf(self.cur); p = cfg["programs"].get(name)
+            if not p: return
+            g = Adw.PreferencesGroup(title="Only for this program", description="Same as prefix follows the prefix's setting"); page = Adw.PreferencesPage(); page.add(g)
+            args = Adw.EntryRow(title="Arguments", text=p["args"], show_apply_button=True); args.connect("apply", lambda r: self.set_program_field(name, "args", r.get_text().strip())); g.add(args)
+            for key, title, sub in (x for x in GUI_RUN_SWITCHES if x[0] in PROGRAM_SWITCHES):
+                row = Adw.ComboRow(title=title, subtitle=sub, model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
+                row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); g.add(row)
+            body = Adw.ToolbarView(content=page); body.add_top_bar(Adw.HeaderBar())
+            Adw.Dialog(title=name, content_width=480, child=body).present(self)
 
         def on_prog_del(self, name):
             cfg = load_conf(self.cur); cfg["programs"].pop(name, None); save_conf(self.cur, cfg); self.fill_programs(cfg)

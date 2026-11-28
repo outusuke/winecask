@@ -520,7 +520,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | remove PROG"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | remove PROG"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)

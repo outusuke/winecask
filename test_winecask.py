@@ -107,6 +107,18 @@ class Conf(unittest.TestCase):
         d = S.program_cfg(c, c["programs"]["p"])
         self.assertEqual((d["setenv"], d["workdir"]), (["B=1", "A=9"], "/q")); self.assertEqual((c["setenv"], c["workdir"]), (["A=1", "B=1"], "/p"))
 
+    def test_program_switches_override_the_prefix(self):
+        c = S.default_conf(); c["mangohud"] = True; S.set_program(c, "p", "exe", "x.exe"); S.set_program(c, "p", "mangohud", "0"); S.set_program(c, "p", "dxvk", "1")
+        d = S.program_cfg(c, c["programs"]["p"]); self.assertEqual((d["mangohud"], d["dxvk"], d["vkd3d"], c["mangohud"], c["dxvk"]), (False, True, False, True, False))
+        self.assertIn("program.p.mangohud=0", S.render_conf("n", c)); self.assertEqual(S.program_tags(c["programs"]["p"]), "DXVK on, MangoHud off")
+        S.set_program(c, "p", "mangohud", "default"); self.assertEqual(c["programs"]["p"]["mangohud"], ""); self.assertIsNotNone(S.set_program(c, "p", "mangohud", "2")); self.assertIsNotNone(S.set_program(c, "p", "net", "1"))
+
+    def test_program_switches_reach_launch(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ps1"]); quiet(S.cmd_set, ["ps1", "mangohud", "1"]); quiet(S.cmd_program, ["ps1", "add", "g", "C:\\g.exe"])
+        self.assertIn("--setenv MANGOHUD 1", quiet(S.cmd_launch, ["--dry-run", "ps1", "g"])[1])
+        self.assertEqual(quiet(S.cmd_program, ["ps1", "set", "g", "mangohud", "0"])[0], 0); self.assertNotIn("--setenv MANGOHUD 1", quiet(S.cmd_launch, ["--dry-run", "ps1", "g"])[1])
+        self.assertIn("mangohud 0", quiet(S.cmd_program, ["ps1", "list"])[1]); quiet(S.cmd_program, ["ps1", "set", "g", "mangohud", "default"]); self.assertIn("--setenv MANGOHUD 1", quiet(S.cmd_launch, ["--dry-run", "ps1", "g"])[1])
+
     def test_names(self):
         for n in ("game", "Game-1", "a.b_c"): self.assertTrue(S.name_ok(n))
         for n in ("", "-x", ".x", "a/b", "a b", "x" * 49): self.assertFalse(S.name_ok(n))
@@ -1542,6 +1554,11 @@ class Gui(unittest.TestCase):
         try: find(w).button.emit("clicked")
         finally: w.job = real
         self.assertEqual(seen, [("run", "gui1", "start", "cmd")])
+
+    def test_14_program_options_dialog(self):
+        w = self.win; self.select("gui1"); c = S.load_conf("gui1"); S.set_program(c, "opt", "exe", "x.exe"); S.save_conf("gui1", c); w.fill_programs(c); w.program_dialog("opt")
+        d = w.get_visible_dialog(); self.assertEqual(d.get_title(), "opt"); w.set_program_field("opt", "mangohud", "1"); self.assertEqual(S.load_conf("gui1")["programs"]["opt"]["mangohud"], "1")
+        self.assertIn("MangoHud on", w.prog_rows[-1].get_subtitle()); d.force_close(); w.on_prog_del("opt")
 
     def test_14_output_panel_waits_for_output(self):
         w = type(self.win)(self.app); self.assertEqual((w.expander.get_visible(), w.expander.get_expanded()), (False, False)); w.log("x\n"); self.assertEqual((w.expander.get_visible(), w.expander.get_expanded()), (True, False)); w.destroy()
