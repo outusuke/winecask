@@ -1371,11 +1371,11 @@ class Desktop(unittest.TestCase):
 
     def test_menu_category_defaults_to_wine_and_follows_the_program(self):
         S.save_conf("ct", S.default_conf()); quiet(S.cmd_program, ["ct", "add", "g", "C:\\g.exe"]); f = f"{self.xdg}/applications/winecask-ct--g.desktop"
-        quiet(S.cmd_menu, ["ct", "g"]); self.assertIn("Categories=Wine;\n", open(f).read())
+        quiet(S.cmd_menu, ["ct", "g"]); self.assertIn("Categories=X-Wine;\n", open(f).read())
         self.assertEqual(quiet(S.cmd_program, ["ct", "set", "g", "category", "game"])[0], 0); self.assertIn("Categories=Game;\n", open(f).read())
         self.assertEqual(quiet(S.cmd_program, ["ct", "set", "g", "category", "toys"])[0], 1)
         quiet(S.cmd_program, ["ct", "set", "g", "category", "other"]); self.assertNotIn("Categories", open(f).read())
-        quiet(S.cmd_program, ["ct", "set", "g", "category", "default"]); self.assertIn("Categories=Wine;\n", open(f).read())
+        quiet(S.cmd_program, ["ct", "set", "g", "category", "default"]); self.assertIn("Categories=X-Wine;\n", open(f).read())
 
     def test_menu_entry_for_a_saved_program(self):
         S.save_conf("mn", S.default_conf()); quiet(S.cmd_program, ["mn", "add", "g", "C:\\g.exe", "-x"])

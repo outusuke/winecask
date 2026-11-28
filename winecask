@@ -1589,7 +1589,7 @@ def install_icon(name, prog, exe):
 
 def program_desktop_text(name, prog, script, icon="wine", category=""):
     ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} launch {desktop_quote(name)} {desktop_quote(prog)}".replace("\\", "\\\\")
-    cat = PROGRAM_CATEGORIES.get(category, "Wine")
+    cat = PROGRAM_CATEGORIES.get(category, "X-Wine")
     cats = f"Categories={cat};\n" if cat else ""
     return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\n{cats}StartupNotify=true\n"
 
