@@ -1576,7 +1576,7 @@ class Gui(unittest.TestCase):
         w = self.win; self.select("gui1"); seen = []; real = w.job; w.job = lambda *a, **k: seen.append(a)
         def find(wd):
             while wd:
-                if isinstance(wd, S.Adw.ActionRow) and wd.get_title() == "Command prompt": return wd
+                if isinstance(wd, self.Adm.ActionRow) and wd.get_title() == "Command prompt": return wd
                 sub = find(wd.get_first_child())
                 if sub: return sub
                 wd = wd.get_next_sibling()
