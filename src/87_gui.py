@@ -112,13 +112,13 @@ def saved_files_body(found):
 
 def undo_text(u):
     where = ", ".join(tilde(f) for f in u["folders"])
-    return f"{plural(u['files'], 'file')} copied into {where}. {plural(u['replaced'], 'replaced file')} kept until {time.strftime('%H:%M', time.localtime(u['until']))}. Undo puts the replaced files back and returns the saved files to the prefix."
+    return f"{plural(u['files'], 'file')} applied to {where}. {plural(u['replaced'], 'replaced file')} kept until {time.strftime('%H:%M', time.localtime(u['until']))}. Undo puts the replaced files back and returns the saved files to the prefix."
 
 
 def dir_result_text(lines, folder=None):
     t = "\n".join(lines)
     m, g, u = re.search(r"recovered (\d+) file", t), re.search(r"forgot (\d+) program folder", t), re.search(r"undone: (\d+) replaced file\(s\) put back, (\d+) copied", t)
-    if m: out = f"Copied {plural(int(m[1]), 'file')} to " + (tilde(folder) if folder else "their program folders") + "."
+    if m: out = f"Applied {plural(int(m[1]), 'file')} to " + (tilde(folder) if folder else "their program folders") + "."
     elif g: out = "Discarded the saved files."
     elif u: return f"Undone: put back {plural(int(u[1]), 'replaced file')} and removed {plural(int(u[2]), 'copied file')}. The saved files are in the prefix again."
     else: return "Done"
@@ -269,9 +269,9 @@ def gui_load():
             g = self.collapsed(comps, "Fonts", "Fixes missing letters and symbols")
             self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
             self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
-            g = self.group(comps, "Winetricks", "Anything else winetricks offers; uses the network")
+            g = self.collapsed(comps, "Winetricks", "Anything else winetricks offers; uses the network")
             self.tricks = Adw.EntryRow(title="Verbs, e.g. vcrun2022 corefonts", show_apply_button=True)
-            self.tricks.connect("apply", self.on_tricks); g.add(self.tricks)
+            self.tricks.connect("apply", self.on_tricks); g.add_row(self.tricks)
             self.action_row(g, "Winetricks window", "Pick runtimes and fonts from a list", "Open", lambda: self.job("tricks", self.cur, then=self.mark_deps))
 
             build = self.group(sets, "Wine build", "Builds you add live under ~/.local/share/winecask/runners")
@@ -733,7 +733,7 @@ def gui_load():
             if not found:
                 u = undo_info(n)
                 if not u: self.toast("No files saved by programs yet"); return
-                d = Adw.AlertDialog(heading="Undo the last copy?", body=undo_text(u)); d.add_response("close", "Close"); d.add_response("undo", "Undo copy")
+                d = Adw.AlertDialog(heading="Undo the last apply?", body=undo_text(u)); d.add_response("close", "Close"); d.add_response("undo", "Undo apply")
                 d.set_default_response("close"); d.set_close_response("close")
                 d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "undo" and self.job("dir", "--yes", n, "undo", then=self.refresh)); return
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12); lst = prev = None; rows = saved_files_rows(found)

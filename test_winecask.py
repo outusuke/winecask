@@ -752,8 +752,8 @@ class Commands(unittest.TestCase):
         body = S.saved_files_body(found); self.assertIn(S.tilde(real), body); self.assertIn("replaces 1 file already in the folder", body); self.assertIn("10 minutes", body); self.assertNotIn("deleted stay", body)
         self.assertIn("deleted stay", S.saved_files_body([dict(found[0], gone=1)])); os.unlink(f"{real}/a.txt"); self.assertIn("Applying adds them", S.saved_files_body(found))
         self.assertEqual((S.plural(1, "file"), S.plural(2, "file"), S.fmt_size(0), S.fmt_size(300), S.fmt_size(5 << 20)), ("1 file", "2 files", "0 KiB", "1 KiB", "5.0 MiB"))
-        self.assertEqual(S.dir_result_text(["recovered 1 file(s)"], "/g"), "Copied 1 file to /g.")
-        self.assertEqual(S.dir_result_text(["winecask: /g: 1 deleted file(s) were not deleted in the real folder", "recovered 3 file(s)"]), "Copied 3 files to their program folders. Deleted files were not deleted there.")
+        self.assertEqual(S.dir_result_text(["recovered 1 file(s)"], "/g"), "Applied 1 file to /g.")
+        self.assertEqual(S.dir_result_text(["winecask: /g: 1 deleted file(s) were not deleted in the real folder", "recovered 3 file(s)"]), "Applied 3 files to their program folders. Deleted files were not deleted there.")
         self.assertEqual(S.dir_result_text(["forgot 2 program folder(s)"]), "Discarded the saved files.")
         self.assertEqual(S.dir_result_text(["undone: 1 replaced file(s) put back, 2 copied file(s) removed; the saved files are in the prefix again"]), "Undone: put back 1 replaced file and removed 2 copied files. The saved files are in the prefix again.")
         self.assertEqual(S.dir_result_text([]), "Done")
@@ -1627,7 +1627,7 @@ class Gui(unittest.TestCase):
             run("clear"); self.assertEqual(S.overlay_folders("gui1"), [])
             w.show_review("gui2"); self.assertEqual(w.cur, "gui2"); w.show_review("nope-none")
         finally: w.toast = real
-        self.assertEqual([t for t, _b in toasts[1:]], ["Copied 1 file to their program folders.", "Undone: put back 1 replaced file and removed 0 copied files. The saved files are in the prefix again.",
+        self.assertEqual([t for t, _b in toasts[1:]], ["Applied 1 file to their program folders.", "Undone: put back 1 replaced file and removed 0 copied files. The saved files are in the prefix again.",
                                                      "Discarded the saved files.", "No files saved by programs yet", "No prefix named nope-none"])
         self.assertFalse(w.expander.get_expanded()); self.select("gui1")
 
