@@ -39,7 +39,7 @@ ENV_KEEP = ("LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_TIME", 
 # winecask decides these itself; neither the host nor the setenv setting can change them.
 ENV_DENY = ("HOME", "USER", "LOGNAME", "PATH", "XDG_RUNTIME_DIR", "WINEPREFIX", "WINESERVER", "WINELOADER", "WINEDLLPATH", "WINE", "WINEARCH", "LD_PRELOAD", "LD_LIBRARY_PATH", "WINECASK_ACTIVE")
 WINE_DEBUG_DEFAULT = "-all"                      # Wine's own logging costs frame time; set WINEDEBUG to get it back
-DLL_OVERRIDES_DEFAULT = "winemenubuilder.exe=d"  # no menu entries or file associations written (they'd only land in the private home)
+DLL_OVERRIDES_DEFAULT = "winemenubuilder.exe=d;winedbg.exe=d"  # no menu entries (they'd only land in the private home); a crash just ends, no Wine debugger
 
 # Files and folders of the host the program never sees (the home is hidden anyway; these are outside it).
 HIDE_DIRS = ("/mnt", "/media", "/srv", "/root", "/var/tmp", "/var/log", "/var/mail", "/var/spool/mail", "/var/lib/docker", "/var/lib/machines")
