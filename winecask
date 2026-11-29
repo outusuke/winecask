@@ -128,6 +128,7 @@ VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/s
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts", f"{HOME}/.local/share/fonts", f"{HOME}/.fonts")
 
 # What the doctor compares against.
+HOST_LOADER32 = ("/lib/ld-linux.so.2", "/lib32/ld-linux.so.2", "/usr/lib/ld-linux.so.2", "/usr/lib32/ld-linux.so.2", "/lib/i386-linux-gnu/ld-linux.so.2", "/usr/lib/i386-linux-gnu/ld-linux.so.2")
 MAP_COUNT_WANT = 1048576        # vm.max_map_count; some games crash below it
 NOFILE_WANT = 524288            # hard open-file limit esync wants
 
@@ -432,6 +433,28 @@ def wine_audio_driver(wine):
         for d in (f"{root}/lib*/wine/*", f"{root}/lib*/*/wine/*", f"{root}/lib*/wine"):
             if glob.glob(f"{d}/winepulse.*") or glob.glob(f"{d}/winealsa.*"): return True
     return False
+
+
+def wine_32bit_mode(wine):
+    """'wow64' (runs 32-bit programs on 64-bit libraries alone), 'host32' (needs 32-bit system libraries) or None (no 32-bit support found)."""
+    for w in dedupe([wine, os.path.realpath(wine)]):
+        root = os.path.dirname(os.path.dirname(w))
+        found = [glob.glob(f"{d}/{kind}") for d in (f"{root}/lib*/wine", f"{root}/lib*/*/wine") for kind in ("i386-unix", "i386-windows")]
+        if found[0] or found[2]: return "host32"
+        if found[1] or found[3]: return "wow64"
+    return None
+
+
+def host_has_32bit():
+    return any(os.path.exists(p) for p in HOST_LOADER32)
+
+
+def wine_32bit_problem(wine):
+    if platform.machine() != "x86_64": return None
+    mode = wine_32bit_mode(wine)
+    if mode == "host32" and not host_has_32bit():
+        return "this wine needs 32-bit system libraries for 32-bit programs and none are installed (i386, i686 or lib32 packages); install them or use a WoW64 build (winecask runner available kron4ek)"
+    return None
 
 
 def wineserver_for(wine):
@@ -1037,6 +1060,13 @@ def doctor_checks():
     if w: rows.append(("OK", f"wine on PATH: {w}"))
     if w and not wine_audio_driver(w): rows.append(("WARN", "wine has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv"))
     if rn: rows.append(("OK", f"runners: {', '.join(rn)}"))
+    if platform.machine() == "x86_64":
+        for label, path in ([("wine on PATH", w)] if w else []) + [(f"runner {r}", resolve_runner(r)[0]) for r in rn]:
+            mode, bad = wine_32bit_mode(path), wine_32bit_problem(path)
+            if bad: rows.append(("WARN", f"{label}: {bad}"))
+            elif mode == "wow64": rows.append(("OK", f"{label}: WoW64, 32-bit programs need no 32-bit system libraries"))
+            elif mode == "host32": rows.append(("OK", f"{label}: 32-bit system libraries found for 32-bit programs"))
+            else: rows.append(("NOTE", f"{label}: no 32-bit support found; 32-bit programs won't start (use a WoW64 build)"))
     if not w and not rn: rows.append(("WARN", "no Wine: install your distribution's wine, or: winecask runner add wine-X.tar.xz"))
     h = host_info()
     rows.append(("OK" if h["wayland"] or h["x11"] else "WARN", "display: " + ", ".join(k for k in ("wayland", "x11") if h[k]) if h["wayland"] or h["x11"] else "no Wayland or X11 session visible to winecask"))
@@ -1297,6 +1327,7 @@ def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
     cfg = cfg or load_conf(name)
     wine, share = need_wine(cfg)
     if profile == "run" and cfg["sound"] and not wine_audio_driver(wine): warn(f"{wine} has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv")
+    if profile == "run" and wine_32bit_problem(wine): warn(f"{wine}: {wine_32bit_problem(wine)}")
     if cfg["winver"] and not o.get("--dry-run"): apply_winver(name, cfg, wine, share)
     return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, cwd=dirs[0] if dirs else None,
                        pre=cfg["pre_launch"] if profile == "run" else None)

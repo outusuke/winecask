@@ -50,6 +50,28 @@ def wine_audio_driver(wine):
     return False
 
 
+def wine_32bit_mode(wine):
+    """'wow64' (runs 32-bit programs on 64-bit libraries alone), 'host32' (needs 32-bit system libraries) or None (no 32-bit support found)."""
+    for w in dedupe([wine, os.path.realpath(wine)]):
+        root = os.path.dirname(os.path.dirname(w))
+        found = [glob.glob(f"{d}/{kind}") for d in (f"{root}/lib*/wine", f"{root}/lib*/*/wine") for kind in ("i386-unix", "i386-windows")]
+        if found[0] or found[2]: return "host32"
+        if found[1] or found[3]: return "wow64"
+    return None
+
+
+def host_has_32bit():
+    return any(os.path.exists(p) for p in HOST_LOADER32)
+
+
+def wine_32bit_problem(wine):
+    if platform.machine() != "x86_64": return None
+    mode = wine_32bit_mode(wine)
+    if mode == "host32" and not host_has_32bit():
+        return "this wine needs 32-bit system libraries for 32-bit programs and none are installed (i386, i686 or lib32 packages); install them or use a WoW64 build (winecask runner available kron4ek)"
+    return None
+
+
 def wineserver_for(wine):
     s = os.path.join(os.path.dirname(wine), "wineserver")
     return s if os.access(s, os.X_OK) else shutil.which("wineserver")

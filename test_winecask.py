@@ -935,6 +935,18 @@ class Commands(unittest.TestCase):
         os.makedirs(f"{TMP}/au3/lib/x86_64-linux-gnu/wine/x86_64-unix"); open(f"{TMP}/au3/lib/x86_64-linux-gnu/wine/x86_64-unix/winealsa.so", "w").close()
         self.assertTrue(S.wine_audio_driver(b)); self.assertTrue(S.wine_audio_driver(c))
 
+    def test_32bit_mode_and_host_libraries(self):
+        a = fake_runner(f"{TMP}/b1"); b = fake_runner(f"{TMP}/b2"); c = fake_runner(f"{TMP}/b3")
+        os.makedirs(f"{TMP}/b2/lib/wine/i386-windows"); os.makedirs(f"{TMP}/b3/lib/wine/i386-unix")
+        self.assertEqual([S.wine_32bit_mode(x) for x in (a, b, c)], [None, "wow64", "host32"])
+        old = S.HOST_LOADER32; S.HOST_LOADER32 = (f"{TMP}/no-loader",)
+        try:
+            self.assertIsNone(S.wine_32bit_problem(b)); self.assertIsNone(S.wine_32bit_problem(a))
+            self.assertIn("32-bit system libraries", S.wine_32bit_problem(c) or "")
+            open(f"{TMP}/loader", "w").close(); S.HOST_LOADER32 = (f"{TMP}/loader",)
+            self.assertIsNone(S.wine_32bit_problem(c))
+        finally: S.HOST_LOADER32 = old
+
     def test_run_warns_when_wine_has_no_audio_driver(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "au4"])
         exe = f"{TMP}/a.exe"; open(exe, "w").close()

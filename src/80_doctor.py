@@ -79,6 +79,13 @@ def doctor_checks():
     if w: rows.append(("OK", f"wine on PATH: {w}"))
     if w and not wine_audio_driver(w): rows.append(("WARN", "wine has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv"))
     if rn: rows.append(("OK", f"runners: {', '.join(rn)}"))
+    if platform.machine() == "x86_64":
+        for label, path in ([("wine on PATH", w)] if w else []) + [(f"runner {r}", resolve_runner(r)[0]) for r in rn]:
+            mode, bad = wine_32bit_mode(path), wine_32bit_problem(path)
+            if bad: rows.append(("WARN", f"{label}: {bad}"))
+            elif mode == "wow64": rows.append(("OK", f"{label}: WoW64, 32-bit programs need no 32-bit system libraries"))
+            elif mode == "host32": rows.append(("OK", f"{label}: 32-bit system libraries found for 32-bit programs"))
+            else: rows.append(("NOTE", f"{label}: no 32-bit support found; 32-bit programs won't start (use a WoW64 build)"))
     if not w and not rn: rows.append(("WARN", "no Wine: install your distribution's wine, or: winecask runner add wine-X.tar.xz"))
     h = host_info()
     rows.append(("OK" if h["wayland"] or h["x11"] else "WARN", "display: " + ", ".join(k for k in ("wayland", "x11") if h[k]) if h["wayland"] or h["x11"] else "no Wayland or X11 session visible to winecask"))
