@@ -736,6 +736,27 @@ def cmd_list(a):
         print(f"{n:<20} {'prefix ready' if os.path.isdir(private_home(n) + '/.wine') else 'prefix not made yet':<20} runner {cfg['runner'] or '(PATH)'}")
 
 
+def cmd_diagnose(a):
+    o, a = parse_args(a, ("--run", "--loaded"))
+    run, loaded = o.get("--run"), o.get("--loaded")
+    if run and len(a) < 2 or not run and len(a) > 1: die("usage: winecask diagnose [--loaded] [LOGFILE]  |  winecask diagnose --run [--loaded] NAME PROGRAM [args]   (--run starts the program once with a debug log; close it to see what failed; --loaded also lists the system libraries it really loaded, from an LD_DEBUG=libs log, which is big; no file: read the log from standard input)")
+    if run:
+        check_name(a[0]); fd, path = tempfile.mkstemp(prefix=f"winecask-{a[0]}-", suffix=".log")
+        print(f"running {a[1]} with a debug log; close it when done (winecask stop {a[0]} if it hangs)", flush=True)
+        with os.fdopen(fd, "w") as f:
+            try: subprocess.run([sys.executable, os.path.realpath(__file__), "launch", "--debug", "+loaddll,err+all", *(["--env", "LD_DEBUG=libs"] if loaded else []), *a], stdout=f, stderr=subprocess.STDOUT)
+            except KeyboardInterrupt: pass
+        a = [path]; print(f"log: {tilde(path)}")
+    try:
+        with (open(a[0], errors="replace") if a else sys.stdin) as f: text = f.read()
+    except OSError as e: die(f"can't read {a[0]}: {e}")
+    rows = diagnose_report(text, package_manager())
+    if loaded: rows += loaded_report(text, package_manager()) or ["no LD_DEBUG=libs lines in this log; make one with: winecask diagnose --run --loaded NAME PROGRAM"]
+    if not rows and run: print("nothing recognised as a problem in the log"); return
+    if not rows: die("nothing recognised in that log; make one with: winecask diagnose --run NAME PROGRAM")
+    print("\n".join(rows))
+
+
 def confirm(q, yes):
     if yes: return True
     try: return input(f"{q} [y/N] ").strip().lower() in ("y", "yes")

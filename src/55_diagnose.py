@@ -1,0 +1,75 @@
+#| 55_diagnose: Reads a Wine log and lists what failed: missing DLLs and system libraries, the module a crash address falls in, plugins loaded from the program's folder.
+#| Layer rule: this fragment may use names from lower-numbered fragments (and its own) only; build.py enforces it.
+
+LOADED_RE = re.compile(r'Loaded L?"([^"]+)" at ([0-9A-Fa-f]+): (\w+)')
+MISSING_DLL_RE = re.compile(r'Library (\S+?\.dll)(?: \(which is needed by ([^)]*)\))? not found', re.I)
+MISSING_SO_RE = re.compile(r"([\w.+-]+\.so[\w.]*): cannot open shared object file")
+FAILED_LIB_RE = re.compile(r"failed to load (lib[\w+-]+)", re.I)
+NO_DRIVER_RE = re.compile(r"No driver from (\S+) could be initialized")
+CRASH_ADDR_RE = re.compile(r"Unhandled (?:exception 0x[0-9a-f]+|page fault on \w+ access to [0-9A-Fa-f]+) at address (?:0x)?([0-9A-Fa-f]+)")
+GL_FAIL_RE = re.compile(r"Failed to get a GL context|Failed to create a window|no driver could be loaded", re.I)
+MODE_FAIL_RE = re.compile(r"NtUserChangeDisplaySettings .* returned -2")
+HANDLER_RE = re.compile(r"calling handler at ([0-9A-Fa-f]+)")
+ERR_RE = re.compile(r"^\S*?err:(\S+?):(\S+) (.*)$", re.M)
+AUDIO_LIBS = ("libpulse.so.0", "libasound.so.2")
+
+
+def package_manager():
+    return next((m for m in ("dnf", "apt-get", "pacman", "zypper") if shutil.which(m)), None)
+
+
+def lib_install_hint(lib, pm):
+    """A command that finds or installs the package holding system library `lib` (a soname like libgnutls.so.30, or a bare name like libgnutls); 32-bit programs need the 32-bit package."""
+    versioned = ".so." in lib
+    name = lib if ".so" in lib else f"{lib}.so"
+    if pm == "dnf":
+        return f"sudo dnf install '{lib}'  (64-bit: '{lib}()(64bit)')" if versioned else f"dnf provides '*/{name}.*'  then install the .i686 one for 32-bit programs"
+    if pm == "apt-get": return f"apt-file search -x '/{re.escape(name)}'  then sudo apt install PACKAGE:i386 for 32-bit programs"
+    if pm == "pacman": return f"pacman -F {name}  (32-bit programs: the lib32- package)"
+    if pm == "zypper": return f"zypper what-provides '{name}'  (32-bit programs: the -32bit package)"
+    return f"install the package that provides {lib}"
+
+
+def module_at(mods, addr):
+    """The loaded module with the highest base at or below addr: (name, base) or None. The log has no sizes, so this is the closest one, not a proof."""
+    below = [(b, n) for n, b in mods if b <= addr]
+    return (max(below)[1], max(below)[0]) if below else None
+
+
+def diagnose_report(text, pm=None):
+    """Lines saying what in a Wine log failed and what to install; [] when nothing is recognised."""
+    out, mods, natives = [], [], []
+    for m in LOADED_RE.finditer(text):
+        path = m.group(1).replace("\\\\", "\\")
+        mods.append((path.rsplit("\\", 1)[-1], int(m.group(2), 16)))
+        if m.group(3) == "native" and not path.lower().startswith("c:\\windows"): natives.append(path)
+    for m in MISSING_DLL_RE.finditer(text):
+        n = m.group(1).lower()
+        verb = next((v for p, v in DLL_VERBS if n.startswith(p)), None)
+        out.append(f"missing Windows DLL {m.group(1)}" + (f" (needed by {m.group(2).strip('L"')})" if m.group(2) else "") + (f": winecask tricks NAME {verb}" if verb else ""))
+    libs = dedupe(MISSING_SO_RE.findall(text) + FAILED_LIB_RE.findall(text))
+    for m in NO_DRIVER_RE.finditer(text):
+        out.append(f"no audio driver started (tried {m.group(1).strip('L"')}): Wine could not load its audio libraries; check " + ", ".join(AUDIO_LIBS))
+        libs += [l for l in AUDIO_LIBS if l not in libs]
+    for lib in dedupe(libs): out.append(f"missing system library {lib}: {lib_install_hint(lib, pm)}")
+    addrs = [int(a, 16) for a in CRASH_ADDR_RE.findall(text)]
+    if "stack overflow" in text:
+        handlers = [h.upper() for h in HANDLER_RE.findall(text)]
+        if handlers: addrs.append(int(max(set(handlers), key=handlers.count), 16))
+    for a in dedupe(addrs):
+        hit = module_at(mods, a)
+        if hit: out.append(f"crash address 0x{a:X} is {a - hit[1]:#x} bytes past the start of {hit[0]} (the nearest module loaded below it; the log has no sizes)")
+    hint = []
+    if GL_FAIL_RE.search(text):
+        wl = "waylanddrv" in text or "winewayland" in text
+        out.append("Wine could not open a window or an OpenGL context: usually a 32-bit graphics library is missing" + (" (the Wayland driver needs libwayland-egl)" if wl else ""))
+        hint += ["libGL.so.1", "libEGL.so.1"] + (["libwayland-egl.so.1", "libwayland-client.so.0", "libxkbcommon.so.0"] if wl else ["libX11.so.6"])
+    if MODE_FAIL_RE.search(text):
+        out.append("the program asked for a screen mode Wine refused: the 32-bit libXrandr may be missing, or run it in a virtual desktop: winecask run NAME explorer /desktop=game,1280x720 PROGRAM")
+        hint.append("libXrandr.so.2")
+    for lib in dedupe(hint): out.append(f"check system library {lib}: {lib_install_hint(lib, pm)}")
+    if natives: out.append(f"{len(natives)} DLL(s) loaded from outside Windows' own folders (mods or plugins): " + ", ".join(dedupe(p.rsplit("\\", 1)[-1] for p in natives)))
+    errs = {}
+    for ch, fn, msg in ERR_RE.findall(text): errs[f"{ch}:{fn} {msg}"[:150]] = errs.get(f"{ch}:{fn} {msg}"[:150], 0) + 1
+    for e, n in sorted(errs.items(), key=lambda kv: -kv[1])[:8]: out.append(f"err: {e}" + (f" (x{n})" if n > 1 else ""))
+    return out

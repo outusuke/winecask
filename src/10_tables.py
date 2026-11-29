@@ -116,6 +116,10 @@ VULKAN_LAYER_DIRS = ("/usr/share/vulkan/implicit_layer.d", "/etc/vulkan/implicit
 VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d")
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts", f"{HOME}/.local/share/fonts", f"{HOME}/.fonts")
 
+DLL_VERBS = (("vcruntime140", "vcrun2022"), ("msvcp140", "vcrun2022"), ("api-ms-win-crt", "vcrun2022"), ("msvcr120", "vcrun2013"), ("msvcp120", "vcrun2013"), ("msvcr110", "vcrun2012"),
+                 ("msvcp110", "vcrun2012"), ("msvcr100", "vcrun2010"), ("msvcp100", "vcrun2010"), ("msvcr90", "vcrun2008"), ("d3dx9_", "d3dx9"), ("d3dx10", "d3dx10"), ("d3dx11", "d3dx11_43"),
+                 ("d3dcompiler_47", "d3dcompiler_47"), ("mscoree", "dotnet48"))
+
 # What the doctor compares against.
 HOST_LOADER32 = ("/lib/ld-linux.so.2", "/lib32/ld-linux.so.2", "/usr/lib/ld-linux.so.2", "/usr/lib32/ld-linux.so.2", "/lib/i386-linux-gnu/ld-linux.so.2", "/usr/lib/i386-linux-gnu/ld-linux.so.2")
 MAP_COUNT_WANT = 1048576        # vm.max_map_count; some games crash below it

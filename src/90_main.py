@@ -22,11 +22,12 @@ winecask list | reset NAME | remove NAME         prefixes; reset deletes the Win
 winecask runner list | available [--all] [--refresh] [--page N] [SOURCE]   Wine builds under ~/.local/share/winecask/runners; available lists downloads for this computer (kron4ek, ge-proton, owner/repo), kept for an hour
 winecask runner add ARCHIVE|URL|SOURCE:FILE [NAME]   unpack a Wine build; a link or SOURCE:FILE is downloaded first
 winecask runner remove [--yes] NAME              delete a Wine build; refused while a prefix uses it
+winecask diagnose [LOGFILE]                       list the DLLs and libraries a Wine log says are missing, plugins and the module of a crash address, with install commands
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
 COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
-                 "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner}
+                 "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
 
 
 TRICKS_HELP = """

@@ -127,6 +127,10 @@ VULKAN_LAYER_DIRS = ("/usr/share/vulkan/implicit_layer.d", "/etc/vulkan/implicit
 VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d")
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts", f"{HOME}/.local/share/fonts", f"{HOME}/.fonts")
 
+DLL_VERBS = (("vcruntime140", "vcrun2022"), ("msvcp140", "vcrun2022"), ("api-ms-win-crt", "vcrun2022"), ("msvcr120", "vcrun2013"), ("msvcp120", "vcrun2013"), ("msvcr110", "vcrun2012"),
+                 ("msvcp110", "vcrun2012"), ("msvcr100", "vcrun2010"), ("msvcp100", "vcrun2010"), ("msvcr90", "vcrun2008"), ("d3dx9_", "d3dx9"), ("d3dx10", "d3dx10"), ("d3dx11", "d3dx11_43"),
+                 ("d3dcompiler_47", "d3dcompiler_47"), ("mscoree", "dotnet48"))
+
 # What the doctor compares against.
 HOST_LOADER32 = ("/lib/ld-linux.so.2", "/lib32/ld-linux.so.2", "/usr/lib/ld-linux.so.2", "/usr/lib32/ld-linux.so.2", "/lib/i386-linux-gnu/ld-linux.so.2", "/usr/lib/i386-linux-gnu/ld-linux.so.2")
 MAP_COUNT_WANT = 1048576        # vm.max_map_count; some games crash below it
@@ -659,6 +663,216 @@ def seccomp_file(prog):
     return f
 
 
+LOADED_RE = re.compile(r'Loaded L?"([^"]+)" at ([0-9A-Fa-f]+): (\w+)')
+MISSING_DLL_RE = re.compile(r'Library (\S+?\.dll)(?: \(which is needed by ([^)]*)\))? not found', re.I)
+MISSING_SO_RE = re.compile(r"([\w.+-]+\.so[\w.]*): cannot open shared object file")
+FAILED_LIB_RE = re.compile(r"failed to load (lib[\w+-]+)", re.I)
+NO_DRIVER_RE = re.compile(r"No driver from (\S+) could be initialized")
+CRASH_ADDR_RE = re.compile(r"Unhandled (?:exception 0x[0-9a-f]+|page fault on \w+ access to [0-9A-Fa-f]+) at address (?:0x)?([0-9A-Fa-f]+)")
+GL_FAIL_RE = re.compile(r"Failed to get a GL context|Failed to create a window|no driver could be loaded", re.I)
+MODE_FAIL_RE = re.compile(r"NtUserChangeDisplaySettings .* returned -2")
+HANDLER_RE = re.compile(r"calling handler at ([0-9A-Fa-f]+)")
+ERR_RE = re.compile(r"^\S*?err:(\S+?):(\S+) (.*)$", re.M)
+AUDIO_LIBS = ("libpulse.so.0", "libasound.so.2")
+
+
+def package_manager():
+    return next((m for m in ("dnf", "apt-get", "pacman", "zypper") if shutil.which(m)), None)
+
+
+def lib_install_hint(lib, pm):
+    """A command that finds or installs the package holding system library `lib` (a soname like libgnutls.so.30, or a bare name like libgnutls); 32-bit programs need the 32-bit package."""
+    versioned = ".so." in lib
+    name = lib if ".so" in lib else f"{lib}.so"
+    if pm == "dnf":
+        return f"sudo dnf install '{lib}'  (64-bit: '{lib}()(64bit)')" if versioned else f"dnf provides '*/{name}.*'  then install the .i686 one for 32-bit programs"
+    if pm == "apt-get": return f"apt-file search -x '/{re.escape(name)}'  then sudo apt install PACKAGE:i386 for 32-bit programs"
+    if pm == "pacman": return f"pacman -F {name}  (32-bit programs: the lib32- package)"
+    if pm == "zypper": return f"zypper what-provides '{name}'  (32-bit programs: the -32bit package)"
+    return f"install the package that provides {lib}"
+
+
+def module_at(mods, addr):
+    """The loaded module with the highest base at or below addr: (name, base) or None. The log has no sizes, so this is the closest one, not a proof."""
+    below = [(b, n) for n, b in mods if b <= addr]
+    return (max(below)[1], max(below)[0]) if below else None
+
+
+def diagnose_report(text, pm=None):
+    """Lines saying what in a Wine log failed and what to install; [] when nothing is recognised."""
+    out, mods, natives = [], [], []
+    for m in LOADED_RE.finditer(text):
+        path = m.group(1).replace("\\\\", "\\")
+        mods.append((path.rsplit("\\", 1)[-1], int(m.group(2), 16)))
+        if m.group(3) == "native" and not path.lower().startswith("c:\\windows"): natives.append(path)
+    for m in MISSING_DLL_RE.finditer(text):
+        n = m.group(1).lower()
+        verb = next((v for p, v in DLL_VERBS if n.startswith(p)), None)
+        out.append(f"missing Windows DLL {m.group(1)}" + (f" (needed by {m.group(2).strip('L"')})" if m.group(2) else "") + (f": winecask tricks NAME {verb}" if verb else ""))
+    libs = dedupe(MISSING_SO_RE.findall(text) + FAILED_LIB_RE.findall(text))
+    for m in NO_DRIVER_RE.finditer(text):
+        out.append(f"no audio driver started (tried {m.group(1).strip('L"')}): Wine could not load its audio libraries; check " + ", ".join(AUDIO_LIBS))
+        libs += [l for l in AUDIO_LIBS if l not in libs]
+    for lib in dedupe(libs): out.append(f"missing system library {lib}: {lib_install_hint(lib, pm)}")
+    addrs = [int(a, 16) for a in CRASH_ADDR_RE.findall(text)]
+    if "stack overflow" in text:
+        handlers = [h.upper() for h in HANDLER_RE.findall(text)]
+        if handlers: addrs.append(int(max(set(handlers), key=handlers.count), 16))
+    for a in dedupe(addrs):
+        hit = module_at(mods, a)
+        if hit: out.append(f"crash address 0x{a:X} is {a - hit[1]:#x} bytes past the start of {hit[0]} (the nearest module loaded below it; the log has no sizes)")
+    hint = []
+    if GL_FAIL_RE.search(text):
+        wl = "waylanddrv" in text or "winewayland" in text
+        out.append("Wine could not open a window or an OpenGL context: usually a 32-bit graphics library is missing" + (" (the Wayland driver needs libwayland-egl)" if wl else ""))
+        hint += ["libGL.so.1", "libEGL.so.1"] + (["libwayland-egl.so.1", "libwayland-client.so.0", "libxkbcommon.so.0"] if wl else ["libX11.so.6"])
+    if MODE_FAIL_RE.search(text):
+        out.append("the program asked for a screen mode Wine refused: the 32-bit libXrandr may be missing, or run it in a virtual desktop: winecask run NAME explorer /desktop=game,1280x720 PROGRAM")
+        hint.append("libXrandr.so.2")
+    for lib in dedupe(hint): out.append(f"check system library {lib}: {lib_install_hint(lib, pm)}")
+    if natives: out.append(f"{len(natives)} DLL(s) loaded from outside Windows' own folders (mods or plugins): " + ", ".join(dedupe(p.rsplit("\\", 1)[-1] for p in natives)))
+    errs = {}
+    for ch, fn, msg in ERR_RE.findall(text): errs[f"{ch}:{fn} {msg}"[:150]] = errs.get(f"{ch}:{fn} {msg}"[:150], 0) + 1
+    for e, n in sorted(errs.items(), key=lambda kv: -kv[1])[:8]: out.append(f"err: {e}" + (f" (x{n})" if n > 1 else ""))
+    return out
+
+
+LDCONFIG_RE = re.compile(r"^\s*(\S+) \(([^)]*)\) => ", re.M)
+SONAME_RE = re.compile(rb"lib[\w+-]+\.so\.\d+")
+LOADER_PREFIXES = ("ld-linux", "ld64", "linux-vdso", "linux-gate")
+
+
+def host_libs():
+    """{32: sonames, 64: sonames} that ldconfig lists as installed, or None when there is no ldconfig."""
+    for exe in (shutil.which("ldconfig"), "/sbin/ldconfig", "/usr/sbin/ldconfig"):
+        if not exe or not os.access(exe, os.X_OK): continue
+        try: out = subprocess.run([exe, "-p"], capture_output=True, text=True, timeout=20).stdout
+        except (OSError, subprocess.SubprocessError): continue
+        libs = {32: set(), 64: set()}
+        for name, info in LDCONFIG_RE.findall(out): libs[64 if "x86-64" in info else 32].add(name)
+        return libs
+    return None
+
+
+def elf_needed(data):
+    """The shared libraries an ELF file lists as needed (its DT_NEEDED entries); [] for anything that is not a dynamic ELF file."""
+    if data[:4] != b"\x7fELF" or len(data) < 64 or data[5] != 1 or data[4] not in (1, 2): return []
+    is64 = data[4] == 2
+    if is64: off = struct.unpack_from("<Q", data, 0x20)[0]; size, num = struct.unpack_from("<HH", data, 0x36)
+    else: off = struct.unpack_from("<I", data, 0x1C)[0]; size, num = struct.unpack_from("<HH", data, 0x2A)
+    loads, dyn = [], None
+    for i in range(num):
+        p = off + i * size
+        if p + size > len(data): return []
+        if is64: kind, _, o, va, _, fsz, _ = struct.unpack_from("<IIQQQQQ", data, p)
+        else: kind, o, va, _, fsz, _ = struct.unpack_from("<IIIIII", data, p)
+        if kind == 1: loads.append((va, o, fsz))
+        elif kind == 2: dyn = (o, fsz)
+    if not dyn: return []
+    fmt, step = ("<qQ", 16) if is64 else ("<iI", 8)
+    needed, strtab = [], None
+    for p in range(dyn[0], min(dyn[0] + dyn[1], len(data)) - step + 1, step):
+        tag, val = struct.unpack_from(fmt, data, p)
+        if tag == 0: break
+        if tag == 1: needed.append(val)
+        elif tag == 5: strtab = val
+    if strtab is None: return []
+    base = next((o + strtab - va for va, o, fsz in loads if va <= strtab < va + fsz), None)
+    if base is None: return []
+    out = []
+    for n in needed:
+        end = data.find(b"\0", base + n)
+        if end > 0: out.append(data[base + n:end].decode("ascii", "replace"))
+    return out
+
+
+def wine_lib_gaps(wine, libs=None):
+    """{bits: (needed, optional)}: the system libraries missing for this wine's 32- and 64-bit Unix side. needed are linked into its files, optional only appear as names it may load later. {} when ldconfig can't be read or the build has neither side."""
+    libs = libs or host_libs()
+    if not libs: return {}
+    root = os.path.dirname(os.path.dirname(os.path.realpath(wine)))
+    shipped = {n for _, _, names in os.walk(root) for n in names}
+    out = {}
+    for bits, kind in ((64, "x86_64-unix"), (32, "i386-unix")):
+        files = [f for d in (f"{root}/lib*/wine/{kind}", f"{root}/lib*/*/wine/{kind}") for pat in ("*.so", "wine") for f in glob.glob(f"{d}/{pat}")]
+        if not files: continue
+        need, opt = set(), set()
+        for f in files:
+            try:
+                with open(f, "rb") as fh: data = fh.read()
+            except OSError: continue
+            need.update(elf_needed(data)); opt.update(m.decode() for m in SONAME_RE.findall(data))
+        have = libs[bits] | shipped
+        gone = lambda names: sorted(n for n in names if n not in have and not n.startswith(LOADER_PREFIXES))
+        out[bits] = (gone(need), gone(opt - need))
+    return out
+
+
+def libs_install_command(libs, pm, bits):
+    q = " ".join(f"'{l}'" if bits == 32 else f"'{l}()(64bit)'" for l in libs)
+    if pm == "dnf": return f"sudo dnf install {q}"
+    if pm == "apt-get": return "apt-file search -x '/(" + "|".join(re.escape(l) for l in libs) + ")$'  then sudo apt install the packages" + (" with :i386" if bits == 32 else "")
+    if pm == "pacman": return f"pacman -F {' '.join(libs)}  then install the packages" + (" (lib32-...)" if bits == 32 else "")
+    if pm == "zypper": return "zypper what-provides " + " ".join(f"'{l}'" for l in libs) + ("  (the -32bit packages)" if bits == 32 else "")
+    return "install the packages that provide: " + ", ".join(libs)
+
+
+# Libraries games need: a missing one is a warning. Everything else Wine links to serves one optional feature.
+ESSENTIAL_LIBS = ("libX", "libxkb", "libwayland", "libGL", "libEGL", "libOSMesa", "libvulkan", "libfreetype", "libfontconfig", "libpulse", "libasound", "libgnutls", "libdbus", "libudev", "libSDL2")
+FEATURE_LIBS = (("video playback", ("libgst", "libav", "libsw", "libv4l")), ("cameras", ("libgphoto",)), ("scanners", ("libsane",)), ("USB devices", ("libusb",)), ("ISDN", ("libcapi",)),
+                ("network shares", ("libnetapi",)), ("OpenCL", ("libOpenCL",)), ("printing", ("libcups",)), ("Kerberos login", ("libkrb", "libgssapi", "libk5")), ("smart cards", ("libpcsc",)), ("packet capture", ("libpcap",)))
+
+
+LD_FIND_RE = re.compile(r"find library=(\S+) \[\d+\]; searching")
+LD_INIT_RE = re.compile(r"calling init: (\S+)")
+SYSTEM_DIRS = ("/usr/", "/lib", "/opt/")
+
+
+def elf_bits(path):
+    """32 or 64 from the ELF header of a file, None when it can't be read."""
+    try:
+        with open(path, "rb") as f: h = f.read(5)
+    except OSError: return None
+    return {1: 32, 2: 64}.get(h[4]) if h[:4] == b"\x7fELF" and len(h) == 5 else None
+
+
+def loaded_report(text, pm=None):
+    """Lines from a run with LD_DEBUG=libs: the system libraries games need that really loaded, and every library it looked for and never found. [] when the log has no LD_DEBUG lines."""
+    inits = LD_INIT_RE.findall(text)
+    if not inits: return []
+    names = {os.path.basename(p) for p in inits}
+    by_bits = {}
+    for path in dedupe(p for p in inits if p.startswith(SYSTEM_DIRS) and os.path.basename(p).startswith(ESSENTIAL_LIBS)): by_bits.setdefault(elf_bits(path), []).append(os.path.basename(path))
+    rows = [f"system libraries games need that it loaded" + (f" ({b}-bit)" if b else "") + ": " + ", ".join(sorted(set(ls))) for b, ls in sorted(by_bits.items(), key=lambda kv: kv[0] or 0)]
+    for n in dedupe(LD_FIND_RE.findall(text)):
+        if ".so" in n and not n.startswith(LOADER_PREFIXES) and not any(b == n or b.startswith(n + ".") for b in names): rows.append(f"it looked for {n} and did not find it: {lib_install_hint(n, pm)}")
+    return rows
+
+
+def lib_feature(lib):
+    return next((name for name, prefixes in FEATURE_LIBS if lib.startswith(prefixes)), "other features")
+
+
+def lib_gap_rows(builds, pm):
+    """Doctor rows for [(label, wine)]: one list of missing libraries games need (with one install command per bit width), one note for the optional ones; the same library is never named twice."""
+    miss, feats, checked = {}, {}, set()
+    for label, wine in builds:
+        for bits, (need, opt) in wine_lib_gaps(wine).items():
+            checked.add(bits)
+            for lib in need + opt:
+                if lib.startswith(ESSENTIAL_LIBS):
+                    e = miss.setdefault(bits, {}).setdefault(lib, [False, set()]); e[0] = e[0] or lib in need; e[1].add(label)
+                else: feats.setdefault(lib_feature(lib), set()).add(lib)
+    rows = []
+    for bits in sorted(miss, reverse=True):
+        libs = sorted(miss[bits]); users = sorted({l for e in miss[bits].values() for l in e[1]})
+        rows.append(("WARN" if any(e[0] for e in miss[bits].values()) else "NOTE", f"{bits}-bit system libraries missing for {', '.join(users)}: {', '.join(libs)}"))
+        rows.append(("NOTE", f"to fix: {libs_install_command(libs, pm, bits)}"))
+    if checked and not miss: rows.append(("OK", "the system libraries games need are installed"))
+    if feats: rows.append(("NOTE", "optional parts lack libraries, which only matters if you use them: " + "; ".join(f"{f} ({', '.join(sorted(ls))})" for f, ls in feats.items())))
+    return rows
+
+
 FAMILY_LOCAL, FAMILY_WILD = 256, 65535
 
 
@@ -1061,12 +1275,15 @@ def doctor_checks():
     if w and not wine_audio_driver(w): rows.append(("WARN", "wine has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv"))
     if rn: rows.append(("OK", f"runners: {', '.join(rn)}"))
     if platform.machine() == "x86_64":
+        builds = []
         for label, path in ([("wine on PATH", w)] if w else []) + [(f"runner {r}", resolve_runner(r)[0]) for r in rn]:
             mode, bad = wine_32bit_mode(path), wine_32bit_problem(path)
             if bad: rows.append(("WARN", f"{label}: {bad}"))
             elif mode == "wow64": rows.append(("OK", f"{label}: WoW64, 32-bit programs need no 32-bit system libraries"))
             elif mode == "host32": rows.append(("OK", f"{label}: 32-bit system libraries found for 32-bit programs"))
             else: rows.append(("NOTE", f"{label}: no 32-bit support found; 32-bit programs won't start (use a WoW64 build)"))
+            builds.append((label, path))
+        rows += lib_gap_rows(builds, package_manager())
     if not w and not rn: rows.append(("WARN", "no Wine: install your distribution's wine, or: winecask runner add wine-X.tar.xz"))
     h = host_info()
     rows.append(("OK" if h["wayland"] or h["x11"] else "WARN", "display: " + ", ".join(k for k in ("wayland", "x11") if h[k]) if h["wayland"] or h["x11"] else "no Wayland or X11 session visible to winecask"))
@@ -1829,6 +2046,27 @@ def cmd_list(a):
         print(f"{n:<20} {'prefix ready' if os.path.isdir(private_home(n) + '/.wine') else 'prefix not made yet':<20} runner {cfg['runner'] or '(PATH)'}")
 
 
+def cmd_diagnose(a):
+    o, a = parse_args(a, ("--run", "--loaded"))
+    run, loaded = o.get("--run"), o.get("--loaded")
+    if run and len(a) < 2 or not run and len(a) > 1: die("usage: winecask diagnose [--loaded] [LOGFILE]  |  winecask diagnose --run [--loaded] NAME PROGRAM [args]   (--run starts the program once with a debug log; close it to see what failed; --loaded also lists the system libraries it really loaded, from an LD_DEBUG=libs log, which is big; no file: read the log from standard input)")
+    if run:
+        check_name(a[0]); fd, path = tempfile.mkstemp(prefix=f"winecask-{a[0]}-", suffix=".log")
+        print(f"running {a[1]} with a debug log; close it when done (winecask stop {a[0]} if it hangs)", flush=True)
+        with os.fdopen(fd, "w") as f:
+            try: subprocess.run([sys.executable, os.path.realpath(__file__), "launch", "--debug", "+loaddll,err+all", *(["--env", "LD_DEBUG=libs"] if loaded else []), *a], stdout=f, stderr=subprocess.STDOUT)
+            except KeyboardInterrupt: pass
+        a = [path]; print(f"log: {tilde(path)}")
+    try:
+        with (open(a[0], errors="replace") if a else sys.stdin) as f: text = f.read()
+    except OSError as e: die(f"can't read {a[0]}: {e}")
+    rows = diagnose_report(text, package_manager())
+    if loaded: rows += loaded_report(text, package_manager()) or ["no LD_DEBUG=libs lines in this log; make one with: winecask diagnose --run --loaded NAME PROGRAM"]
+    if not rows and run: print("nothing recognised as a problem in the log"); return
+    if not rows: die("nothing recognised in that log; make one with: winecask diagnose --run NAME PROGRAM")
+    print("\n".join(rows))
+
+
 def confirm(q, yes):
     if yes: return True
     try: return input(f"{q} [y/N] ").strip().lower() in ("y", "yes")
@@ -1943,6 +2181,38 @@ def doctor_rows(lines):
     return [(m[1], m[2]) for m in (re.match(r"(OK|NOTE|WARN|FAIL)\s+(.*)", l) for l in lines) if m]
 
 
+def doctor_copy_text(rows):
+    return "\n".join(f"{st:<4}  {text}" for st, text in rows)
+
+
+def doctor_display(text):
+    """(title, subtitle, command) for one Doctor row: a long list moves under its heading, an install command gets its own copyable row."""
+    m = re.match(r"to (fix|add): (.*)", text)
+    if m: return f"To {m[1]}, run in a terminal", m[2], m[2]
+    head, sep, tail = text.rpartition(": ")
+    return (head, tail, "") if sep and len(text) > 90 else (text, "", "")
+
+
+DIAGNOSE_WARN = ("missing ", "no audio driver", "crash address", "Wine could not", "the program asked")
+
+
+def diagnose_rows(lines):
+    """[(WARN | NOTE, text)] from what 'winecask diagnose --run' printed after its 'log:' line; install commands become their own 'to fix:' rows."""
+    at = max((i for i, l in enumerate(lines) if l.startswith("log: ")), default=-1)
+    rows = []
+    for l in lines[at + 1:]:
+        l = l.strip()
+        m = re.match(r"check system library (\S+?): (.*)", l)
+        if m:
+            rows.append(("NOTE", f"{m[1]} may be missing"))
+            cmd = m[2].split("  ")[0]
+            if cmd.startswith(("sudo ", "apt-file ", "pacman ", "zypper ", "dnf ")): rows.append(("NOTE", f"to fix: {cmd}"))
+        elif l and not l.startswith("nothing recognised"):
+            rows.append(("WARN" if l.startswith(DIAGNOSE_WARN) else "NOTE", l))
+    if at >= 0: rows.append(("NOTE", f"Full log: {lines[at][5:].strip()}"))
+    return rows
+
+
 def program_tags(p):
     """Short text for a saved program's own DXVK, VKD3D and MangoHud choices, e.g. 'MangoHud on'."""
     names = {k: title for k, title, _s in GUI_RUN_SWITCHES}
@@ -2022,9 +2292,6 @@ def dir_choice_text(overlay):
 GUI_RUN_TEXTS = (("winedebug", "WINEDEBUG (empty: -all)"), ("workdir", "Start folder (/path or ~/folder)"), ("pre_launch", "Command to run in the sandbox before each run"))
 
 
-GUI_DLL_VERBS = (("vcruntime140", "vcrun2022"), ("msvcp140", "vcrun2022"), ("api-ms-win-crt", "vcrun2022"), ("msvcr120", "vcrun2013"), ("msvcp120", "vcrun2013"), ("msvcr110", "vcrun2012"),
-                 ("msvcp110", "vcrun2012"), ("msvcr100", "vcrun2010"), ("msvcp100", "vcrun2010"), ("msvcr90", "vcrun2008"), ("d3dx9_", "d3dx9"), ("d3dx10", "d3dx10"), ("d3dx11", "d3dx11_43"),
-                 ("d3dcompiler_47", "d3dcompiler_47"), ("mscoree", "dotnet48"))
 GUI_HINTS = ((r"Bad EXE format", "This looks like a 32-bit program: turn on '32-bit programs' (Sandbox tab)"),
              (r"err:font|[Cc]ould not find font", "Font trouble: Components tab, 'Fonts from this computer'"),
              (r"Read-only file system", "The program tried to write somewhere read-only: share that folder read and write (Sandbox tab, Folders)"),
@@ -2038,7 +2305,7 @@ def gui_hints(text):
     out = []
     for m in re.finditer(r"Library (\S+?)\.dll\b[^\n]*not found", text, re.I):
         n = m.group(1).lower()
-        verb = next((v for p, v in GUI_DLL_VERBS if n.startswith(p)), None)
+        verb = next((v for p, v in DLL_VERBS if n.startswith(p)), None)
         out.append(f"{m.group(1)}.dll is missing: " + (f"install {verb} (Components tab)" if verb else "the program or its installer has to provide it"))
     out += [h for rx, h in GUI_HINTS if re.search(rx, text)]
     return dedupe(out)[:6]
@@ -2360,14 +2627,24 @@ def gui_load():
                 self.reload_runners()
             d.present(self); self.job("runner", "add", spec, then=done, on_line=progress)
 
-        def doctor_dialog(self, rows):
+        def doctor_dialog(self, rows, title="Doctor", fine="Everything looks fine"):
             lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
             for st, text in rows:
-                r = Adw.ActionRow(title=text, use_markup=False); r.add_prefix(Gtk.Image(icon_name=DOCTOR_ICONS[st])); lst.append(r)
+                head, sub, cmd = doctor_display(text)
+                r = Adw.ActionRow(title=head, subtitle=sub, use_markup=False, subtitle_selectable=bool(sub))
+                r.add_prefix(Gtk.Image(icon_name=DOCTOR_ICONS[st]))
+                if cmd:
+                    b = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"], tooltip_text="Copy the command")
+                    b.connect("clicked", lambda _b, c=cmd: (self.get_clipboard().set(c), self.toast("Command copied"))); r.add_suffix(b)
+                lst.append(r)
             bad = sum(1 for st, _ in rows if st in ("WARN", "FAIL"))
-            d = Adw.AlertDialog(heading="Doctor", body=f"{plural(bad, 'thing')} to look at" if bad else "Everything looks fine")
-            d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=360, hscrollbar_policy=Gtk.PolicyType.NEVER))
-            d.add_response("close", "Close"); d.set_close_response("close"); d.present(self)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+            box.append(Gtk.Label(label=f"{plural(bad, 'thing')} to look at" if bad else fine, xalign=0, css_classes=["heading"]))
+            box.append(Gtk.ScrolledWindow(child=lst, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            bar = Adw.HeaderBar(); cp = Gtk.Button(label="Copy all", tooltip_text="Copy everything shown here as text")
+            cp.connect("clicked", lambda _b: (self.get_clipboard().set(doctor_copy_text(rows)), self.toast("Copied"))); bar.pack_start(cp)
+            tv = Adw.ToolbarView(content=box); tv.add_top_bar(bar)
+            Adw.Dialog(title=title, content_width=680, content_height=560, child=tv).present(self)
 
         def on_winver(self, row, _p): self.set_conf("winver", "" if row.get_selected() == 0 else WINVERS[row.get_selected() - 1])
         def on_text(self, row, key): self.set_conf(key, row.get_text().strip())
@@ -2500,6 +2777,8 @@ def gui_load():
             for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
                 row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)
                 row.connect("apply", lambda r, key=key: self.set_program_field(name, key, r.get_text().strip())); g.add(row)
+            tr = Adw.ActionRow(title="Troubleshoot", subtitle="Runs it once with a debug log and lists what failed; close the program to see the result")
+            tb = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); tb.connect("clicked", lambda _b: self.job("diagnose", "--run", self.cur, name)); tr.add_suffix(tb); g.add(tr)
             body = Adw.ToolbarView(content=page); body.add_top_bar(Adw.HeaderBar())
             Adw.Dialog(title=name, content_width=480, child=body).present(self)
 
@@ -2752,12 +3031,13 @@ def gui_load():
                 if rc and args[0] == "run" and "--dir" not in args: self.log("hint: if the program can't find its own files, run it again with 'Start in the program's folder'\n")
                 for h in gui_hints("\n".join(seen)) if args[0] in ("run", "launch", "install") else []: self.log(f"hint: {h}\n")
                 again = with_wine_errors(args) if rc else None
-                rows = doctor_rows(seen) if args[0] == "doctor" else []
-                if rows: self.doctor_dialog(rows)
+                trouble = args[:2] == ("diagnose", "--run")
+                rows = doctor_rows(seen) if args[0] == "doctor" else diagnose_rows(seen) if trouble else []
+                if rows or trouble and rc == 0: self.doctor_dialog(rows, "Troubleshoot", "No problems recognised") if trouble else self.doctor_dialog(rows)
                 elif again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
                 elif args[0] == "dir" and rc == 0: (report or (lambda lines: self.toast(dir_result_text(lines))))(seen)
                 else: self.toast({("runner", "add"): "Wine build added", ("runner", "remove"): "Wine build removed"}.get(args[:2], f"{args[0]} finished") if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
-                if (rc or any(a.startswith("--debug") for a in args)) and not rows: self.expander.set_expanded(True)
+                if (rc or trouble or any(a.startswith("--debug") for a in args)) and not rows: self.expander.set_expanded(True)
                 after = overlay_summary(n0) if before is not None else None
                 if after and after != before and n0 == self.cur and not live["told"]: saved_toast()
                 if ok and rc == 0: ok()
@@ -2813,11 +3093,12 @@ winecask list | reset NAME | remove NAME         prefixes; reset deletes the Win
 winecask runner list | available [--all] [--refresh] [--page N] [SOURCE]   Wine builds under ~/.local/share/winecask/runners; available lists downloads for this computer (kron4ek, ge-proton, owner/repo), kept for an hour
 winecask runner add ARCHIVE|URL|SOURCE:FILE [NAME]   unpack a Wine build; a link or SOURCE:FILE is downloaded first
 winecask runner remove [--yes] NAME              delete a Wine build; refused while a prefix uses it
+winecask diagnose [LOGFILE]                       list the DLLs and libraries a Wine log says are missing, plugins and the module of a crash address, with install commands
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
 COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
-                 "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner}
+                 "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
 
 
 TRICKS_HELP = """

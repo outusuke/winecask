@@ -54,6 +54,38 @@ def doctor_rows(lines):
     return [(m[1], m[2]) for m in (re.match(r"(OK|NOTE|WARN|FAIL)\s+(.*)", l) for l in lines) if m]
 
 
+def doctor_copy_text(rows):
+    return "\n".join(f"{st:<4}  {text}" for st, text in rows)
+
+
+def doctor_display(text):
+    """(title, subtitle, command) for one Doctor row: a long list moves under its heading, an install command gets its own copyable row."""
+    m = re.match(r"to (fix|add): (.*)", text)
+    if m: return f"To {m[1]}, run in a terminal", m[2], m[2]
+    head, sep, tail = text.rpartition(": ")
+    return (head, tail, "") if sep and len(text) > 90 else (text, "", "")
+
+
+DIAGNOSE_WARN = ("missing ", "no audio driver", "crash address", "Wine could not", "the program asked")
+
+
+def diagnose_rows(lines):
+    """[(WARN | NOTE, text)] from what 'winecask diagnose --run' printed after its 'log:' line; install commands become their own 'to fix:' rows."""
+    at = max((i for i, l in enumerate(lines) if l.startswith("log: ")), default=-1)
+    rows = []
+    for l in lines[at + 1:]:
+        l = l.strip()
+        m = re.match(r"check system library (\S+?): (.*)", l)
+        if m:
+            rows.append(("NOTE", f"{m[1]} may be missing"))
+            cmd = m[2].split("  ")[0]
+            if cmd.startswith(("sudo ", "apt-file ", "pacman ", "zypper ", "dnf ")): rows.append(("NOTE", f"to fix: {cmd}"))
+        elif l and not l.startswith("nothing recognised"):
+            rows.append(("WARN" if l.startswith(DIAGNOSE_WARN) else "NOTE", l))
+    if at >= 0: rows.append(("NOTE", f"Full log: {lines[at][5:].strip()}"))
+    return rows
+
+
 def program_tags(p):
     """Short text for a saved program's own DXVK, VKD3D and MangoHud choices, e.g. 'MangoHud on'."""
     names = {k: title for k, title, _s in GUI_RUN_SWITCHES}
@@ -133,9 +165,6 @@ def dir_choice_text(overlay):
 GUI_RUN_TEXTS = (("winedebug", "WINEDEBUG (empty: -all)"), ("workdir", "Start folder (/path or ~/folder)"), ("pre_launch", "Command to run in the sandbox before each run"))
 
 
-GUI_DLL_VERBS = (("vcruntime140", "vcrun2022"), ("msvcp140", "vcrun2022"), ("api-ms-win-crt", "vcrun2022"), ("msvcr120", "vcrun2013"), ("msvcp120", "vcrun2013"), ("msvcr110", "vcrun2012"),
-                 ("msvcp110", "vcrun2012"), ("msvcr100", "vcrun2010"), ("msvcp100", "vcrun2010"), ("msvcr90", "vcrun2008"), ("d3dx9_", "d3dx9"), ("d3dx10", "d3dx10"), ("d3dx11", "d3dx11_43"),
-                 ("d3dcompiler_47", "d3dcompiler_47"), ("mscoree", "dotnet48"))
 GUI_HINTS = ((r"Bad EXE format", "This looks like a 32-bit program: turn on '32-bit programs' (Sandbox tab)"),
              (r"err:font|[Cc]ould not find font", "Font trouble: Components tab, 'Fonts from this computer'"),
              (r"Read-only file system", "The program tried to write somewhere read-only: share that folder read and write (Sandbox tab, Folders)"),
@@ -149,7 +178,7 @@ def gui_hints(text):
     out = []
     for m in re.finditer(r"Library (\S+?)\.dll\b[^\n]*not found", text, re.I):
         n = m.group(1).lower()
-        verb = next((v for p, v in GUI_DLL_VERBS if n.startswith(p)), None)
+        verb = next((v for p, v in DLL_VERBS if n.startswith(p)), None)
         out.append(f"{m.group(1)}.dll is missing: " + (f"install {verb} (Components tab)" if verb else "the program or its installer has to provide it"))
     out += [h for rx, h in GUI_HINTS if re.search(rx, text)]
     return dedupe(out)[:6]
@@ -471,14 +500,24 @@ def gui_load():
                 self.reload_runners()
             d.present(self); self.job("runner", "add", spec, then=done, on_line=progress)
 
-        def doctor_dialog(self, rows):
+        def doctor_dialog(self, rows, title="Doctor", fine="Everything looks fine"):
             lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
             for st, text in rows:
-                r = Adw.ActionRow(title=text, use_markup=False); r.add_prefix(Gtk.Image(icon_name=DOCTOR_ICONS[st])); lst.append(r)
+                head, sub, cmd = doctor_display(text)
+                r = Adw.ActionRow(title=head, subtitle=sub, use_markup=False, subtitle_selectable=bool(sub))
+                r.add_prefix(Gtk.Image(icon_name=DOCTOR_ICONS[st]))
+                if cmd:
+                    b = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"], tooltip_text="Copy the command")
+                    b.connect("clicked", lambda _b, c=cmd: (self.get_clipboard().set(c), self.toast("Command copied"))); r.add_suffix(b)
+                lst.append(r)
             bad = sum(1 for st, _ in rows if st in ("WARN", "FAIL"))
-            d = Adw.AlertDialog(heading="Doctor", body=f"{plural(bad, 'thing')} to look at" if bad else "Everything looks fine")
-            d.set_extra_child(Gtk.ScrolledWindow(child=lst, propagate_natural_height=True, max_content_height=360, hscrollbar_policy=Gtk.PolicyType.NEVER))
-            d.add_response("close", "Close"); d.set_close_response("close"); d.present(self)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+            box.append(Gtk.Label(label=f"{plural(bad, 'thing')} to look at" if bad else fine, xalign=0, css_classes=["heading"]))
+            box.append(Gtk.ScrolledWindow(child=lst, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            bar = Adw.HeaderBar(); cp = Gtk.Button(label="Copy all", tooltip_text="Copy everything shown here as text")
+            cp.connect("clicked", lambda _b: (self.get_clipboard().set(doctor_copy_text(rows)), self.toast("Copied"))); bar.pack_start(cp)
+            tv = Adw.ToolbarView(content=box); tv.add_top_bar(bar)
+            Adw.Dialog(title=title, content_width=680, content_height=560, child=tv).present(self)
 
         def on_winver(self, row, _p): self.set_conf("winver", "" if row.get_selected() == 0 else WINVERS[row.get_selected() - 1])
         def on_text(self, row, key): self.set_conf(key, row.get_text().strip())
@@ -611,6 +650,8 @@ def gui_load():
             for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
                 row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)
                 row.connect("apply", lambda r, key=key: self.set_program_field(name, key, r.get_text().strip())); g.add(row)
+            tr = Adw.ActionRow(title="Troubleshoot", subtitle="Runs it once with a debug log and lists what failed; close the program to see the result")
+            tb = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); tb.connect("clicked", lambda _b: self.job("diagnose", "--run", self.cur, name)); tr.add_suffix(tb); g.add(tr)
             body = Adw.ToolbarView(content=page); body.add_top_bar(Adw.HeaderBar())
             Adw.Dialog(title=name, content_width=480, child=body).present(self)
 
@@ -863,12 +904,13 @@ def gui_load():
                 if rc and args[0] == "run" and "--dir" not in args: self.log("hint: if the program can't find its own files, run it again with 'Start in the program's folder'\n")
                 for h in gui_hints("\n".join(seen)) if args[0] in ("run", "launch", "install") else []: self.log(f"hint: {h}\n")
                 again = with_wine_errors(args) if rc else None
-                rows = doctor_rows(seen) if args[0] == "doctor" else []
-                if rows: self.doctor_dialog(rows)
+                trouble = args[:2] == ("diagnose", "--run")
+                rows = doctor_rows(seen) if args[0] == "doctor" else diagnose_rows(seen) if trouble else []
+                if rows or trouble and rc == 0: self.doctor_dialog(rows, "Troubleshoot", "No problems recognised") if trouble else self.doctor_dialog(rows)
                 elif again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
                 elif args[0] == "dir" and rc == 0: (report or (lambda lines: self.toast(dir_result_text(lines))))(seen)
                 else: self.toast({("runner", "add"): "Wine build added", ("runner", "remove"): "Wine build removed"}.get(args[:2], f"{args[0]} finished") if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
-                if (rc or any(a.startswith("--debug") for a in args)) and not rows: self.expander.set_expanded(True)
+                if (rc or trouble or any(a.startswith("--debug") for a in args)) and not rows: self.expander.set_expanded(True)
                 after = overlay_summary(n0) if before is not None else None
                 if after and after != before and n0 == self.cur and not live["told"]: saved_toast()
                 if ok and rc == 0: ok()

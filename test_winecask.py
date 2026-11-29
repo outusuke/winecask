@@ -739,6 +739,9 @@ class Commands(unittest.TestCase):
     def test_doctor_rows_parse_the_printed_lines(self):
         self.assertEqual(S.doctor_rows(["OK    bubblewrap 0.11", "WARN  no Wine", "stray line", "FAIL  can't make a sandbox", "NOTE  hidraw"]), [("OK", "bubblewrap 0.11"), ("WARN", "no Wine"), ("FAIL", "can't make a sandbox"), ("NOTE", "hidraw")])
         self.assertEqual(S.doctor_rows(["winecask: oops"]), [])
+        self.assertEqual(S.doctor_display("to fix: sudo dnf install 'libx.so.1'"), ("To fix, run in a terminal", "sudo dnf install 'libx.so.1'", "sudo dnf install 'libx.so.1'"))
+        self.assertEqual(S.doctor_display("no Wine"), ("no Wine", "", ""))
+        self.assertEqual(S.doctor_display("runner r: 32-bit Wine can't load these system libraries: " + ", ".join(f"lib{i}.so.1" for i in range(9)))[0], "runner r: 32-bit Wine can't load these system libraries")
 
     def test_saved_files_dialog_texts(self):
         real = tempfile.mkdtemp(dir=TMP); open(f"{real}/a.txt", "w").write("old"); S.ensure_overlay("ov5", real); up = f"{S.overlay_dir('ov5', real)}/upper"
@@ -953,6 +956,46 @@ class Commands(unittest.TestCase):
         self.assertIn("no audio driver", quiet(S.cmd_run, ["--dry-run", "au4", exe])[2])
         quiet(S.cmd_set, ["au4", "sound", "0"]); self.assertNotIn("no audio driver", quiet(S.cmd_run, ["--dry-run", "au4", exe])[2])
 
+    def test_diagnose_lists_missing_things_and_names_the_crash_module(self):
+        log = "\n".join([
+            'Loaded L"C:\\\\windows\\\\system32\\\\ntdll.dll" at 7B100000: builtin',
+            'Loaded L"Z:\\\\game\\\\mods\\\\menu.asi" at 75EE0000: native',
+            'Loaded L"Z:\\\\game\\\\mods\\\\other.asi" at 75AB0000: native',
+            '0024:err:winediag:process_attach failed to load libgnutls, no support',
+            '0024:err:mmdevapi:init_driver No driver from L"pulse,alsa" could be initialized.',
+            '0024:trace:seh:call_vectored_handlers calling handler at 75F35DE0 code=c00000fd flags=0',
+            '014c:err:virtual:virtual_setup_exception stack overflow 1408 bytes addr 0x7b180e5c stack 0x1',
+            '0024:err:module:import_dll Library MSVCP140.dll (which is needed by L"C:\\\\a.exe") not found',
+            'wine: libfoo.so.1: cannot open shared object file'])
+        rows = S.diagnose_report(log, "dnf")
+        self.assertTrue(any("MSVCP140.dll" in r and "a.exe" in r and "vcrun2022" in r for r in rows))
+        self.assertIn("sudo dnf install 'libfoo.so.1'", "\n".join(rows)); self.assertIn("dnf provides '*/libgnutls.so.*'", "\n".join(rows))
+        self.assertTrue(any("libpulse.so.0" in r and r.startswith("missing system library") for r in rows))
+        self.assertTrue(any("0x75F35DE0" in r and "menu.asi" in r and "0x55de0" in r for r in rows))
+        self.assertTrue(any("2 DLL(s)" in r and "menu.asi" in r and "ntdll" not in r for r in rows))
+        self.assertTrue(any("0x75F00010" in r and "menu.asi" in r for r in S.diagnose_report(log + "\nwine: Unhandled page fault on read access to 8B1174C9 at address 75F00010 (thread 0024)", "dnf")))
+        rows2 = "\n".join(S.diagnose_report('0024:err:d3d:wined3d_caps_gl_ctx_create Failed to create a window.\n0024:err:waylanddrv:wayland_process_init x\n0024:err:system:NtUserChangeDisplaySettings Changing L"\\\\.\\DISPLAY1" display settings returned -2.', "dnf"))
+        for w in ("libwayland-egl.so.1", "libXrandr.so.2", "virtual desktop"): self.assertIn(w, rows2)
+        self.assertEqual(S.diagnose_report("fixme:all fine", "dnf"), [])
+        self.assertIn("pacman -F libz.so.1", S.lib_install_hint("libz.so.1", "pacman")); self.assertIn("install the package that provides", S.lib_install_hint("libz.so.1", None))
+        self.assertEqual(S.module_at([("a", 10), ("b", 20)], 25), ("b", 20)); self.assertIsNone(S.module_at([("a", 10)], 5))
+
+    def test_diagnose_command(self):
+        f = f"{TMP}/diag.log"; open(f, "w").write("wine: libfoo.so.1: cannot open shared object file\n")
+        code, out, _ = quiet(S.cmd_diagnose, [f]); self.assertIn("libfoo.so.1", out)
+        open(f, "w").write("all fine\n"); self.assertEqual(quiet(S.cmd_diagnose, [f])[0], 1)
+        self.assertEqual(quiet(S.cmd_diagnose, [f"{TMP}/none.log"])[0], 1)
+        old_run, seen = S.subprocess.run, []
+        def fake(cmd, stdout=None, **k): seen.append(cmd); stdout.write("wine: libfoo.so.1: cannot open shared object file\n")
+        S.subprocess.run = fake
+        try: code, out, _ = quiet(S.cmd_diagnose, ["--run", "dg", "prog"])
+        finally: S.subprocess.run = old_run
+        self.assertIn("libfoo.so.1", out); self.assertEqual(seen[0][-5:], ["launch", "--debug", "+loaddll,err+all", "dg", "prog"]); self.assertEqual(quiet(S.cmd_diagnose, ["--run", "dg"])[0], 1)
+        def ctrl_c(cmd, stdout=None, **k): stdout.write("wine: libfoo.so.1: cannot open shared object file\n"); raise KeyboardInterrupt
+        S.subprocess.run = ctrl_c
+        try: self.assertIn("libfoo.so.1", quiet(S.cmd_diagnose, ["--run", "dg", "prog"])[1])
+        finally: S.subprocess.run = old_run
+
     def test_gui_hints_from_wine_errors(self):
         log = ('err:module:import_dll Library VCRUNTIME140.dll (which is needed by L"C:\\\\g\\\\a.exe") not found\nerr:module:import_dll Library d3dx9_43.dll (which is needed by L"x") not found\n'
                'err:module:import_dll Library Foo.dll (which is needed by L"x") not found\nerr:module:import_dll Library VCRUNTIME140.dll (which is needed by L"y") not found\nwine: Bad EXE format for z.exe\n')
@@ -976,6 +1019,78 @@ class Commands(unittest.TestCase):
         self.assertEqual(quiet(S.cmd_reset, ["t4"])[0], 1)                       # asks, and stdin says no
         quiet(S.cmd_reset, ["--yes", "t4"]); self.assertFalse(os.path.exists(f"{S.private_home('t4')}/save.dat")); self.assertTrue(os.path.exists(S.conf_path("t4")))
         quiet(S.cmd_remove, ["--yes", "t4"]); self.assertFalse(os.path.exists(S.conf_path("t4"))); self.assertFalse(os.path.exists(S.prefix_root("t4")))
+
+    def test_missing_libraries_are_read_from_the_wine_files(self):
+        def elf(bits, needed, extra=b""):
+            strs = b"\0" + b"".join(n.encode() + b"\0" for n in needed); offs, o = [], 1
+            for n in needed: offs.append(o); o += len(n) + 1
+            eh, ph = (64, 56) if bits == 64 else (52, 32)
+            dyn_at = eh + 2 * ph; step = 16 if bits == 64 else 8; dyn_len = (len(needed) + 2) * step; str_at = dyn_at + dyn_len
+            fmt = "<qQ" if bits == 64 else "<iI"
+            dyn = b"".join(struct.pack(fmt, 1, x) for x in offs) + struct.pack(fmt, 5, str_at) + struct.pack(fmt, 0, 0)
+            total = str_at + len(strs)
+            if bits == 64:
+                head = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 64, 0, 0, 64, 56, 2, 64, 0, 0)
+                phs = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, total, total, 0) + struct.pack("<IIQQQQQQ", 2, 6, dyn_at, dyn_at, dyn_at, dyn_len, dyn_len, 8)
+            else:
+                head = b"\x7fELF" + bytes([1, 1, 1]) + bytes(9) + struct.pack("<HHIIIIIHHHHHH", 3, 3, 1, 0, 52, 0, 0, 52, 32, 2, 40, 0, 0)
+                phs = struct.pack("<IIIIIIII", 1, 0, 0, 0, total, total, 5, 4) + struct.pack("<IIIIIIII", 2, dyn_at, dyn_at, dyn_at, dyn_len, dyn_len, 6, 4)
+            return head + phs + dyn + strs + extra
+        self.assertEqual(S.elf_needed(elf(64, ["libfoo.so.1", "libc.so.6"])), ["libfoo.so.1", "libc.so.6"])
+        self.assertEqual(S.elf_needed(elf(32, ["libbar.so.2"])), ["libbar.so.2"])
+        self.assertEqual(S.elf_needed(b"MZ not elf"), [])
+        r = f"{TMP}/lg"; os.makedirs(f"{r}/bin"); os.makedirs(f"{r}/lib/wine/x86_64-unix"); os.makedirs(f"{r}/lib/wine/i386-unix")
+        open(f"{r}/bin/wine", "w").close()
+        open(f"{r}/lib/wine/x86_64-unix/a.so", "wb").write(elf(64, ["libc.so.6", "libXgone.so.9", "libwine.so.1"], b"\0libXopt.so.3\0"))
+        open(f"{r}/lib/wine/i386-unix/b.so", "wb").write(elf(32, ["libc.so.6", "ld-linux.so.2"]))
+        open(f"{r}/lib/libwine.so.1", "w").close()
+        libs = {64: {"libc.so.6"}, 32: {"libc.so.6", "ld-linux.so.2"}}
+        self.assertEqual(S.wine_lib_gaps(f"{r}/bin/wine", libs), {64: (["libXgone.so.9"], ["libXopt.so.3"]), 32: ([], [])})
+        self.assertEqual(S.wine_lib_gaps(f"{r}/bin/wine", {64: {"libc.so.6", "libXgone.so.9", "libXopt.so.3"}, 32: {"libc.so.6"}})[32], ([], []))
+        self.assertIn("sudo dnf install 'libXgone.so.9()(64bit)'", S.libs_install_command(["libXgone.so.9"], "dnf", 64))
+        self.assertIn("sudo dnf install 'libx.so.1' 'liby.so.2'", S.libs_install_command(["libx.so.1", "liby.so.2"], "dnf", 32))
+        old = S.host_libs; S.host_libs = lambda: libs
+        try:
+            rows = S.lib_gap_rows([("runner t", f"{r}/bin/wine")], "dnf")
+            self.assertEqual(rows[0][0], "WARN"); self.assertIn("libXgone.so.9", rows[0][1]); self.assertTrue(rows[1][1].startswith("to fix: sudo dnf install"))
+            rows = S.lib_gap_rows([("runner a", f"{r}/bin/wine"), ("runner b", f"{r}/bin/wine")], "dnf")
+            self.assertEqual(len(rows), 2); self.assertIn("runner a, runner b", rows[0][1]); self.assertEqual(rows[0][1].count("libXgone.so.9"), 1); self.assertEqual(rows[1][1].count("libXgone.so.9"), 1)
+            S.host_libs = lambda: {64: {"libc.so.6", "libXgone.so.9", "libXopt.so.3"}, 32: {"libc.so.6", "ld-linux.so.2"}}
+            self.assertEqual(S.lib_gap_rows([("runner t", f"{r}/bin/wine")], "dnf")[0][0], "OK")
+            S.host_libs = lambda: None; self.assertEqual(S.lib_gap_rows([("runner t", f"{r}/bin/wine")], "dnf"), [])
+            open(f"{r}/lib/wine/i386-unix/c.so", "wb").write(elf(32, ["libc.so.6", "libavcodec.so.58", "libsane.so.1"]))
+            S.host_libs = lambda: {64: {"libc.so.6", "libXgone.so.9", "libXopt.so.3"}, 32: {"libc.so.6", "ld-linux.so.2"}}
+            rows = S.lib_gap_rows([("runner t", f"{r}/bin/wine")], "dnf")
+            self.assertEqual(rows[0][0], "OK"); self.assertEqual(len(rows), 2); self.assertEqual(rows[1][0], "NOTE")
+            self.assertIn("video playback (libavcodec.so.58)", rows[1][1]); self.assertIn("scanners (libsane.so.1)", rows[1][1]); self.assertNotIn("dnf install", rows[1][1])
+        finally: S.host_libs = old
+
+    def test_troubleshoot_rows_from_the_diagnose_output(self):
+        rows = S.diagnose_rows(["winecask: running", "log: ~/x.log", "missing system library libfoo.so.1: sudo dnf install 'libfoo.so.1'  (64-bit: 'libfoo.so.1()(64bit)')",
+                                "check system library libXrandr.so.2: sudo dnf install 'libXrandr.so.2'  (64-bit: x)", "2 DLL(s) loaded from outside Windows' own folders (mods or plugins): a.asi", "err: x y"])
+        self.assertEqual(rows[0][0], "WARN"); self.assertIn(("NOTE", "libXrandr.so.2 may be missing"), rows); self.assertIn(("NOTE", "to fix: sudo dnf install 'libXrandr.so.2'"), rows)
+        self.assertTrue(all("winecask: running" not in t for _, t in rows)); self.assertEqual(rows[-1], ("NOTE", "Full log: ~/x.log"))
+        self.assertEqual(S.diagnose_rows(["log: x", "nothing recognised as a problem in the log"]), [("NOTE", "Full log: x")])
+        self.assertEqual(S.doctor_copy_text([("WARN", "a"), ("OK", "b")]), "WARN  a\nOK    b")
+
+    def test_diagnose_loaded_reads_an_ld_debug_log(self):
+        log = "\n".join(["  42:\tfind library=libX11.so.6 [0]; searching", "  42:\tcalling init: /usr/lib/libX11.so.6", "  42:\tfind library=libXrandr.so.2 [0]; searching",
+                         "  42:\tfind library=libm.so.6 [0]; searching", "  42:\tcalling init: /usr/lib/libm.so.6", "  42:\tcalling init: /home/u/runner/lib/libwine.so.1"])
+        rows = S.loaded_report(log, "dnf")
+        self.assertEqual(rows[0], "system libraries games need that it loaded: libX11.so.6")
+        self.assertTrue(len(rows) == 2 and rows[1].startswith("it looked for libXrandr.so.2 and did not find it: sudo dnf install 'libXrandr.so.2'"))
+        self.assertEqual(S.loaded_report("no ld lines", "dnf"), [])
+        for data, want in ((b"\x7fELF\x01", 32), (b"\x7fELF\x02", 64), (b"MZ\x90\x00\x00", None)):
+            open(f"{TMP}/e.bin", "wb").write(data); self.assertEqual(S.elf_bits(f"{TMP}/e.bin"), want)
+        self.assertIsNone(S.elf_bits(f"{TMP}/no-such"))
+        f = f"{TMP}/ld.log"; open(f, "w").write(log)
+        self.assertIn("libXrandr.so.2", quiet(S.cmd_diagnose, ["--loaded", f])[1]); open(f, "w").write("fixme:x\nwine: libfoo.so.1: cannot open shared object file\n")
+        self.assertIn("no LD_DEBUG=libs lines", quiet(S.cmd_diagnose, ["--loaded", f])[1])
+        seen = []; old = S.subprocess.run
+        S.subprocess.run = lambda cmd, stdout=None, **k: (seen.append(cmd), stdout.write("  1:\tcalling init: /usr/lib/libX11.so.6\n"))
+        try: quiet(S.cmd_diagnose, ["--run", "--loaded", "dg", "prog"])
+        finally: S.subprocess.run = old
+        self.assertEqual(seen[0][-7:], ["launch", "--debug", "+loaddll,err+all", "--env", "LD_DEBUG=libs", "dg", "prog"])
 
     def test_doctor_runs(self):
         rows = S.doctor_checks()
