@@ -8,6 +8,8 @@ winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env
 winecask dir [--yes] NAME list | recover | clear [FOLDER]   what programs saved in their own folders (--dir): copy it into the real folder, or discard it
 winecask fonts NAME [FILE|FAMILY...]             copy font files (or host families like DejaVu) into the prefix; no argument lists them
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables
+winecask import [--no-init] BOTTLE|FOLDER|FILE.tar.gz [NAME]   make a prefix from a Bottles bottle (name, folder or full backup) or a Wine prefix folder
+winecask export NAME [FILE.tar.gz]               write the prefix as a Bottles full backup that Bottles can import
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
 winecask uninstall NAME [KEY]                      list installed programs, or run the uninstaller of one (no network, no controllers)
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
@@ -26,7 +28,7 @@ winecask diagnose [LOGFILE]                       list the DLLs and libraries a 
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
 
 

@@ -1170,6 +1170,86 @@ def fake_bin(folder, **scripts):
     return folder
 
 
+class Bottles(unittest.TestCase):
+    YML = """Name: Old Game
+Arch: win64
+Runner: bt-r
+Windows: win7
+Parameters:
+  dxvk: true
+  vkd3d: false
+  sync: fsync
+  mangohud: true
+Environment_Variables:
+  DXVK_HUD: fps
+External_Programs:
+  abc:
+    name: Old Game
+    path: /games/old/game.exe
+    arguments: -windowed
+  def:
+    name: Tool
+    path: /home/u/.var/bottles/Old/drive_c/Tools/t.exe
+Installed_Dependencies:
+- vcredist
+"""
+
+    def setUp(self):
+        fake_runner(f"{S.RUNNERS}/bt-r")
+        self.src = tempfile.mkdtemp(dir=TMP)
+        os.makedirs(f"{self.src}/drive_c/users/u")
+        os.symlink("/home/u/Desktop", f"{self.src}/drive_c/users/u/Desktop")
+        for f, text in (("drive_c/data.txt", "x"), ("system.reg", "WINE REGISTRY Version 2\n"), ("bottle.yml", self.YML)):
+            with open(f"{self.src}/{f}", "w") as fh: fh.write(text)
+
+    def test_yaml_subset(self):
+        y = S.parse_yaml(self.YML)
+        self.assertEqual(y["Parameters"], {"dxvk": True, "vkd3d": False, "sync": "fsync", "mangohud": True})
+        self.assertEqual(y["Installed_Dependencies"], ["vcredist"]); self.assertEqual(y["External_Programs"]["abc"]["arguments"], "-windowed")
+        self.assertEqual(S.parse_yaml("\n".join(S.yaml_dump({"a": {"b": "x: 'y'", "c": {}}, "d": [], "e": ["1"], "f": False}))), {"a": {"b": "x: 'y'", "c": {}}, "d": [], "e": ["1"], "f": False})
+
+    def test_import_folder(self):
+        code, out, err = quiet(S.cmd_import, ["--no-init", self.src, "bt1"])
+        self.assertEqual(code, 0, err)
+        w = f"{S.private_home('bt1')}/.wine"
+        self.assertTrue(os.path.isfile(f"{w}/drive_c/data.txt")); self.assertTrue(os.path.isfile(f"{w}/system.reg"))
+        self.assertFalse(os.path.lexists(f"{w}/drive_c/users/u/Desktop"))
+        c = S.load_conf("bt1")
+        self.assertEqual((c["dxvk"], c["vkd3d"], c["mangohud"], c["sync"], c["winver"], c["runner"], c["setenv"]), (True, False, True, "fsync", "win7", "bt-r", ["DXVK_HUD=fps"]))
+        self.assertEqual((c["programs"]["Old-Game"]["exe"], c["programs"]["Old-Game"]["args"], c["programs"]["Tool"]["exe"]), ("/games/old/game.exe", "-windowed", "C:\\Tools\\t.exe"))
+        self.assertEqual(quiet(S.cmd_import, ["--no-init", self.src, "bt1"])[0], 1)
+
+    def test_default_name_and_missing_runner(self):
+        with open(f"{self.src}/bottle.yml", "w") as fh: fh.write(self.YML.replace("bt-r", "soda-9"))
+        code, _, err = quiet(S.cmd_import, ["--no-init", self.src])
+        self.assertEqual(code, 0); self.assertIn("soda-9", err); self.assertEqual(S.load_conf("Old-Game")["runner"], "")
+
+    def test_export_then_import_archive(self):
+        quiet(S.cmd_import, ["--no-init", self.src, "bt3"])
+        os.symlink("/abs/elsewhere", f"{S.private_home('bt3')}/.wine/drive_c/abs")
+        out = f"{tempfile.mkdtemp(dir=TMP)}/b.tar.gz"
+        code, _, err = quiet(S.cmd_export, ["bt3", out]); self.assertEqual(code, 0, err); self.assertIn("inside C:", err)
+        with tarfile.open(out) as t: names = t.getnames()
+        for n in ("bt3/bottle.yml", "bt3/drive_c/data.txt", "bt3/system.reg", "bt3/dosdevices/c:"): self.assertIn(n, names)
+        self.assertNotIn("bt3/drive_c/abs", names)
+        self.assertEqual(quiet(S.cmd_export, ["bt3", out])[0], 1)
+        self.assertEqual(quiet(S.cmd_import, ["--no-init", out, "bt4"])[0], 0)
+        a, b = S.load_conf("bt3"), S.load_conf("bt4")
+        for k in ("dxvk", "mangohud", "sync", "winver", "runner", "setenv"): self.assertEqual(a[k], b[k], k)
+        self.assertEqual(b["programs"]["Old-Game"]["exe"], "/games/old/game.exe"); self.assertNotIn("Tool", b["programs"])
+
+    def test_archive_that_escapes_is_refused(self):
+        bad = f"{TMP}/bad.tar.gz"
+        with tarfile.open(bad, "w:gz") as t:
+            ti = tarfile.TarInfo("../evil"); t.addfile(ti)
+        self.assertEqual(quiet(S.cmd_import, ["--no-init", bad, "bt5"])[0], 1); self.assertFalse(os.path.exists(S.conf_path("bt5")))
+
+    def test_not_a_bottle(self):
+        self.assertEqual(quiet(S.cmd_import, ["--no-init", tempfile.mkdtemp(dir=TMP), "bt6"])[0], 1)
+        self.assertEqual(quiet(S.cmd_import, ["--no-init", f"{TMP}/nope"])[0], 1)
+        self.assertEqual(quiet(S.cmd_export, ["nope"])[0], 1)
+
+
 class Procs(unittest.TestCase):
     def argv(self, name, profile, command, **kw):
         return S.sandbox(name, S.default_conf(), profile, command, host=fake_host(), wine="/w/bin/wine", **kw)[0]
