@@ -94,6 +94,12 @@ class Conf(unittest.TestCase):
         c = S.default_conf(); S.set_program(c, "p", "exe", "x.exe"); S.set_program(c, "p", "env", "A=1"); S.set_program(c, "p", "env", "A=2"); S.set_program(c, "p", "env", "B=1")
         self.assertEqual(c["programs"]["p"]["env"], ["A=2", "B=1"]); S.set_program(c, "p", "env", "-A"); self.assertEqual(c["programs"]["p"]["env"], ["B=1"])
 
+    def test_edit_program_env_sets_the_whole_list(self):
+        c = S.default_conf(); S.set_program(c, "p", "exe", "x.exe"); S.set_program(c, "p", "env", "A=1"); S.set_program(c, "p", "env", "B=1")
+        self.assertIsNone(S.edit_program_env(c, "p", "B=2 C=3")); self.assertEqual(c["programs"]["p"]["env"], ["B=2", "C=3"])
+        self.assertIsNone(S.edit_program_env(c, "p", "")); self.assertEqual(c["programs"]["p"]["env"], [])
+        self.assertIsNotNone(S.edit_program_env(c, "p", "PATH=/x"))
+
     def test_per_run_overrides_leave_the_saved_settings_alone(self):
         c = S.default_conf(); c["setenv"] = ["A=1"]; c["pre_launch"] = "true"
         d = S.with_overrides(c, {"--env": ["A=2", "B=3"], "--sync": "off", "--dxvk": "1", "--debug": "err+all", "--no-pre": True, "--mangohud": "1"})

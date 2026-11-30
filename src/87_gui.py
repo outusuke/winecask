@@ -86,6 +86,13 @@ def diagnose_rows(lines):
     return rows
 
 
+def edit_program_env(cfg, prog, text):
+    keep = text.split(); gone = {v.partition("=")[0] for v in cfg["programs"][prog]["env"]} - {t.partition("=")[0] for t in keep}
+    for v in [f"-{k}" for k in sorted(gone)] + keep:
+        e = set_program(cfg, prog, "env", v)
+        if e: return e
+
+
 def program_tags(p):
     """Short text for a saved program's own DXVK, VKD3D and MangoHud choices, e.g. 'MangoHud on'."""
     names = {k: title for k, title, _s in GUI_RUN_SWITCHES}
@@ -633,6 +640,11 @@ def gui_load():
             save_conf(self.cur, cfg); self.fill_programs(cfg)
             if field == "category" and os.path.exists(menu_path(self.cur, name)): self.job("menu", self.cur, name)
 
+        def on_program_env(self, name, text):
+            cfg = load_conf(self.cur); e = edit_program_env(cfg, name, text)
+            if e: self.toast(e); return
+            save_conf(self.cur, cfg); self.fill_programs(cfg)
+
         def program_dialog(self, name):
             cfg = load_conf(self.cur); p = cfg["programs"].get(name)
             if not p: return
@@ -650,6 +662,8 @@ def gui_load():
             for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
                 row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)
                 row.connect("apply", lambda r, key=key: self.set_program_field(name, key, r.get_text().strip())); g.add(row)
+            env = Adw.EntryRow(title="Environment (NAME=value NAME2=value)", text=" ".join(p["env"]), show_apply_button=True)
+            env.connect("apply", lambda r: self.on_program_env(name, r.get_text())); g.add(env)
             tr = Adw.ActionRow(title="Troubleshoot", subtitle="Runs it once with a debug log and lists what failed; close the program to see the result")
             tb = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); tb.connect("clicked", lambda _b: self.job("diagnose", "--run", self.cur, name)); tr.add_suffix(tb); g.add(tr)
             body = Adw.ToolbarView(content=page); body.add_top_bar(Adw.HeaderBar())
