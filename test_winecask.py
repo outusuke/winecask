@@ -749,6 +749,23 @@ class Commands(unittest.TestCase):
         self.assertEqual(S.doctor_display("no Wine"), ("no Wine", "", ""))
         self.assertEqual(S.doctor_display("runner r: 32-bit Wine can't load these system libraries: " + ", ".join(f"lib{i}.so.1" for i in range(9)))[0], "runner r: 32-bit Wine can't load these system libraries")
 
+    def test_parse_tricks_reads_the_list_all_output(self):
+        out = ["Executing cd .", "===== dlls =====", "d3dx9                    MS d3dx9_??.dll from DirectX 9 redistributable (Microsoft, 2010) [downloadable]",
+               "xact                     MS XACT Engine (32-bit only) (Microsoft, 2010)", "===== settings =====", "csmt=off                 Disable Command Stream Multithreading ", "", "------"]
+        self.assertEqual(S.parse_tricks(out), [("dlls", "d3dx9", "MS d3dx9_??.dll from DirectX 9 redistributable (Microsoft, 2010)", True),
+                                               ("dlls", "xact", "MS XACT Engine (32-bit only) (Microsoft, 2010)", False), ("settings", "csmt=off", "Disable Command Stream Multithreading", False)])
+        self.assertEqual(S.parse_tricks(["no headers", "here  at all"]), [])
+
+    def test_settings_verbs_can_be_undone_from_the_log(self):
+        rows = [("settings", "grabfullscreen=y", "Force cursor clipping", False), ("settings", "grabfullscreen=n", "Disable cursor clipping (default)", False),
+                ("settings", "hidewineexports=enable", "Enable hiding", False), ("settings", "hidewineexports=disable", "Disable hiding", False),
+                ("settings", "nocrashdialog", "Disable crash dialog", False), ("settings", "vd=off", "Disable virtual desktop", False), ("dlls", "corefonts", "Fonts", True)]
+        undo, active = S.settings_state(rows, [])
+        self.assertEqual(undo, {"grabfullscreen=y": "grabfullscreen=n", "hidewineexports=enable": "hidewineexports=disable"}); self.assertEqual(active, set())
+        self.assertEqual(S.settings_state(rows, ["grabfullscreen=y", "nocrashdialog", "corefonts"])[1], {"grabfullscreen=y", "nocrashdialog", "corefonts"})
+        self.assertEqual(S.settings_state(rows, ["grabfullscreen=y", "grabfullscreen=n", "hidewineexports=enable"])[1], {"hidewineexports=enable"})
+        self.assertEqual(S.settings_state(rows, ["hidewineexports=enable", "hidewineexports=disable", "hidewineexports=enable"])[1], {"hidewineexports=enable"})
+
     def test_saved_files_dialog_texts(self):
         real = tempfile.mkdtemp(dir=TMP); open(f"{real}/a.txt", "w").write("old"); S.ensure_overlay("ov5", real); up = f"{S.overlay_dir('ov5', real)}/upper"
         for n in ("a.txt", "b.txt"): open(f"{up}/{n}", "w").write("xyz")

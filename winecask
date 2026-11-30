@@ -2329,11 +2329,45 @@ def gui_prefixes():
     except OSError: return []
 
 
-def installed_verbs(name):
-    """The winetricks verbs already installed in this prefix, from the log winetricks keeps inside it (a reset deletes it)."""
+def parse_tricks(lines):
+    cat, out = "", []
+    for l in lines:
+        h = re.match(r"=+ (\w+) =+$", l.strip())
+        if h: cat = h[1]; continue
+        m = cat and re.match(r"(\S+)\s+(.*?)\s*(\[downloadable\])?\s*$", l)
+        if m: out.append((cat, m[1], m[2], bool(m[3])))
+    return out
+
+
+def verb_log(name):
+    """The winetricks verbs run in this prefix, oldest first, from the log winetricks keeps inside it (a reset deletes it)."""
     try:
-        with open(f"{private_home(name)}/.wine/winetricks.log", errors="replace") as f: return {w[0] for w in (l.split() for l in f) if w}
-    except OSError: return set()
+        with open(f"{private_home(name)}/.wine/winetricks.log", errors="replace") as f: return [w[0] for w in (l.split() for l in f) if w]
+    except OSError: return []
+
+
+def installed_verbs(name):
+    return set(verb_log(name))
+
+
+SETTING_OFF = ("default", "off", "disable", "disabled", "n", "no", "0", "auto")
+
+
+def settings_state(rows, log):
+    """-> (undo, active): the verb that puts a settings verb back to its default, and the settings verbs in effect (the last one logged per key wins)."""
+    groups = {}
+    for cat, verb, desc, _dl in rows:
+        if cat == "settings" and "=" in verb: groups.setdefault(verb.partition("=")[0], []).append((verb, desc))
+    undo, base = {}, set()
+    for members in groups.values():
+        back = next((v for v, d in members if "(default)" in d), None) or next((v for v, _d in members if v.partition("=")[2].lower() in SETTING_OFF), None)
+        if back: base.add(back); undo.update({v: back for v, _d in members if v != back})
+    active = set()
+    for v in log:
+        key = v.partition("=")[0]
+        if "=" in v and key in groups: active = {a for a in active if a.partition("=")[0] != key}
+        if v not in base: active.add(v)
+    return undo, active
 
 
 def gui_argv(*args):
@@ -2436,14 +2470,18 @@ def gui_load():
             self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
             self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
             g = self.collapsed(comps, "Winetricks", "Anything else winetricks offers; uses the network")
+            self.tricks_group, self.tricks_rows, self.setting_rows = g, None, []
+            g.connect("notify::expanded", lambda r, _p: r.get_expanded() and self.tricks_ready())
             self.tricks = Adw.EntryRow(title="Verbs, e.g. vcrun2022 corefonts", show_apply_button=True)
             self.tricks.connect("apply", self.on_tricks); g.add_row(self.tricks)
+            self.action_row(g, "Browse all verbs", "Search winetricks's list and install one", "Browse…", self.browse_tricks)
             self.action_row(g, "Winetricks window", "Pick runtimes and fonts from a list", "Open", lambda: self.job("tricks", self.cur, then=self.mark_deps))
 
             build = self.group(sets, "Wine build", "Builds you add live under ~/.local/share/winecask/runners")
             self.runner_values = [""]
-            self.runner_row = Adw.ComboRow(title="Wine to use", subtitle="Wine from your system, or a build you added", model=Gtk.StringList.new(["System Wine"]))
+            self.runner_row = Adw.ComboRow(title="Wine to use", use_subtitle=True, model=Gtk.StringList.new(["System Wine"]))
             self.runner_row.connect("notify::selected", self.on_runner); build.add(self.runner_row)
+            self.runner_info = Adw.ActionRow(title="Wine binary"); build.add(self.runner_info)
             more = Adw.ExpanderRow(title="Manage builds", subtitle="Add one from a file, download one, or remove one"); build.add(more)
             self.action_row(more, "Add a build from a file", "A Wine build archive (.tar.xz, .tar.gz, .tar.bz2) you downloaded; it appears in the list above", "Choose…", self.pick_runner)
             self.action_row(more, "Download a build", "Pick one from a list (Kron4ek, GE-Proton) or paste a link; uses the network", "Download…", self.download_runner)
@@ -2522,12 +2560,12 @@ def gui_load():
         def on_runner(self, row, _p):
             if self.loading or not self.cur: return
             i = row.get_selected(); v = self.runner_values[i] if i < len(self.runner_values) else ""
-            self.set_conf("runner", v); row.set_subtitle(runner_status(v)); self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {v or '(PATH)'}")
+            self.set_conf("runner", v); self.runner_info.set_subtitle(runner_status(v)); self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {v or '(PATH)'}")
 
         def fill_runners(self, current):
             labels, self.runner_values, sel = runner_choices(current)
             self.runner_row.set_model(Gtk.StringList.new(labels)); self.runner_row.set_selected(sel)
-            self.runner_row.set_subtitle(runner_status(current))
+            self.runner_info.set_subtitle(runner_status(current))
 
         def reload_runners(self):
             if not self.cur: return
@@ -2807,6 +2845,7 @@ def gui_load():
             have = installed_verbs(self.cur) if self.cur else set()
             for verb, (button, tick) in self.dep_rows.items():
                 tick.set_visible(verb in have); button.set_label("Reinstall" if verb in have else "Install")
+            self.fill_settings()
 
         # ---- running programs
         def poll(self):
@@ -2841,6 +2880,65 @@ def gui_load():
             d = Adw.AlertDialog(heading=f"Stop {len(runs)} program{'s' if len(runs) != 1 else ''}?", body="\n".join(lines) + "\n\nThey are asked to quit, then killed. Unsaved work is lost.")
             d.add_response("cancel", "Cancel"); d.add_response("stop", "Stop all"); d.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE); d.set_close_response("cancel")
             d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "stop" and self.do_stop("--all"))
+
+        def load_tricks(self, name, then, quiet=False):
+            if self.tricks_rows: then(); return
+            try: p = Gio.Subprocess.new(gui_argv("tricks", name, "list-all"), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
+            except GLib.Error as e: self.toast(str(e)); return
+            def done(pr, res):
+                try: _ok, out, _err = pr.communicate_utf8_finish(res)
+                except GLib.Error as e: self.toast(str(e)); return
+                self.tricks_rows = parse_tricks((out or "").splitlines())
+                if self.tricks_rows: then()
+                elif not quiet: self.toast("winetricks gave no list, see winecask doctor")
+            if not quiet: self.toast("Loading the winetricks list…")
+            p.communicate_utf8_async(None, None, done)
+
+        def browse_tricks(self):
+            if not self.cur: return
+            name = self.cur
+            self.load_tricks(name, lambda: self.tricks_dialog(name, self.tricks_rows))
+
+        def tricks_ready(self):
+            if self.cur and self.tricks_rows is None: self.tricks_rows = []; self.load_tricks(self.cur, self.fill_settings, quiet=True)
+            else: self.fill_settings()
+
+        def fill_settings(self):
+            for r in self.setting_rows: self.tricks_group.remove(r)
+            self.setting_rows = []
+            if not self.cur or not self.tricks_rows: return
+            n = self.cur; undo, active = settings_state(self.tricks_rows, verb_log(n))
+            for cat, verb, desc, _dl in self.tricks_rows:
+                if cat != "settings" or verb not in active: continue
+                r = Adw.ActionRow(title=verb, subtitle=desc if verb in undo else f"{desc} (winetricks has no undo for this)", use_markup=False)
+                r.add_prefix(Gtk.Image(icon_name="object-select-symbolic", tooltip_text="Applied in this prefix"))
+                if verb in undo:
+                    b = Gtk.Button(label="Disable", valign=Gtk.Align.CENTER, tooltip_text=f"Runs {undo[verb]}")
+                    b.connect("clicked", lambda _b, v=undo[verb]: self.job("tricks", n, v, then=self.mark_deps)); r.add_suffix(b)
+                self.tricks_group.add_row(r); self.setting_rows.append(r)
+
+        def tricks_dialog(self, name, rows):
+            log = verb_log(name); have = set(log); undo, active = settings_state(rows, log); data = {}; cats = list(dict.fromkeys(c for c, *_ in rows))
+            find = Gtk.SearchEntry(placeholder_text="Search", hexpand=True)
+            pick = Gtk.DropDown(model=Gtk.StringList.new(["All", *(c.capitalize() for c in cats)]))
+            lst = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+            d = Adw.Dialog(title="Winetricks", content_width=680, content_height=640)
+            for cat, verb, desc, dl in rows:
+                r = Adw.ActionRow(title=verb, subtitle=desc if dl or cat == "settings" else f"{desc} (you provide the installer)", use_markup=False)
+                on = verb in (active if cat == "settings" else have); back = undo.get(verb) if on else None
+                if on: r.add_prefix(Gtk.Image(icon_name="object-select-symbolic", tooltip_text="Applied in this prefix" if cat == "settings" else "Installed in this prefix"))
+                b = Gtk.Button(label="Disable" if back else "Apply" if cat == "settings" else "Reinstall" if on else "Install", valign=Gtk.Align.CENTER, tooltip_text=f"Runs {back}" if back else None)
+                b.connect("clicked", lambda _b, v=back or verb: (d.close(), self.job("tricks", name, v, then=self.mark_deps)))
+                r.add_suffix(b); lst.append(r); data[r] = (cat, f"{verb} {desc}".lower())
+            def shown(r):
+                cat, text = data[r]; i = pick.get_selected()
+                return (i == 0 or cats[i - 1] == cat) and find.get_text().strip().lower() in text
+            lst.set_filter_func(shown)
+            for w, sig in ((find, "search-changed"), (pick, "notify::selected")): w.connect(sig, lambda *_: lst.invalidate_filter())
+            top = Gtk.Box(spacing=8); top.append(find); top.append(pick)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+            box.append(top); box.append(Gtk.ScrolledWindow(child=lst, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+            tv = Adw.ToolbarView(content=box); tv.add_top_bar(Adw.HeaderBar()); d.set_child(tv); d.present(self)
 
         def on_tricks(self, row):
             verbs = row.get_text().split()
