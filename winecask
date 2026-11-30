@@ -2440,7 +2440,7 @@ def gui_load():
     try:
         import gi
         gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
-        from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+        from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
     except (ImportError, ValueError) as e:
         die(f"the GUI needs PyGObject, GTK 4 and libadwaita ({e}); Fedora: sudo dnf install python3-gobject gtk4 libadwaita")
     if not hasattr(Adw, "AlertDialog"): die("the GUI needs libadwaita 1.5 or newer")
@@ -2541,6 +2541,7 @@ def gui_load():
             build = self.group(sets, "Wine build", "Builds you add live under ~/.local/share/winecask/runners")
             self.runner_values = [""]
             self.runner_row = Adw.ComboRow(title="Wine to use", use_subtitle=True, model=Gtk.StringList.new(["System Wine"]))
+            self.runner_row.set_list_factory(self.full_name_factory(self.runner_row))
             self.runner_row.connect("notify::selected", self.on_runner); build.add(self.runner_row)
             self.runner_info = Adw.ActionRow(title="Wine binary"); build.add(self.runner_info)
             more = Adw.ExpanderRow(title="Manage builds", subtitle="Add one from a file, download one, or remove one"); build.add(more)
@@ -2622,6 +2623,20 @@ def gui_load():
             if self.loading or not self.cur: return
             i = row.get_selected(); v = self.runner_values[i] if i < len(self.runner_values) else ""
             self.set_conf("runner", v); self.runner_info.set_subtitle(runner_status(v)); self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {v or '(PATH)'}")
+
+        def full_name_factory(self, combo):
+            f = Gtk.SignalListItemFactory()
+            def setup(_f, item):
+                box = Gtk.Box(spacing=12)
+                box.append(Gtk.Label(xalign=0, hexpand=True, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=48))
+                tick = Gtk.Image(icon_name="object-select-symbolic"); box.append(tick)
+                combo.connect("notify::selected", lambda *_: tick.set_visible(item.get_position() == combo.get_selected()))
+                item.set_child(box)
+            def bind(_f, item):
+                box = item.get_child(); box.get_first_child().set_label(item.get_item().get_string())
+                box.get_last_child().set_visible(item.get_position() == combo.get_selected())
+            f.connect("setup", setup); f.connect("bind", bind)
+            return f
 
         def fill_runners(self, current):
             labels, self.runner_values, sel = runner_choices(current)
