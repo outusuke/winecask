@@ -1,11 +1,12 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Tests for winecask. They never start Wine. The "Live" tests make a real bubblewrap sandbox and skip themselves where that is not possible (or as root).
-import hashlib, importlib.machinery, importlib.util, io, json, os, re, shutil, signal, struct, subprocess, tarfile, tempfile, time, unittest, urllib.error, urllib.request
+import atexit, hashlib, importlib.machinery, importlib.util, io, json, os, re, shutil, signal, struct, subprocess, tarfile, tempfile, time, unittest, urllib.error, urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp(prefix="winecask-test.")
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 os.environ["WINECASK_HOME"] = TMP                      # before the import: the paths are built from it
 os.environ["WINECASK_GUI"] = "1"                       # no desktop notifications from the tests
 loader = importlib.machinery.SourceFileLoader("winecask_mod", os.path.join(ROOT, "winecask"))
@@ -1099,7 +1100,9 @@ class Commands(unittest.TestCase):
     def test_diagnose_loaded_reads_an_ld_debug_log(self):
         log = "\n".join(["  42:\tfind library=libX11.so.6 [0]; searching", "  42:\tcalling init: /usr/lib/libX11.so.6", "  42:\tfind library=libXrandr.so.2 [0]; searching",
                          "  42:\tfind library=libm.so.6 [0]; searching", "  42:\tcalling init: /usr/lib/libm.so.6", "  42:\tcalling init: /home/u/runner/lib/libwine.so.1"])
-        rows = S.loaded_report(log, "dnf")
+        real = S.elf_bits; S.elf_bits = lambda _p: None
+        try: rows = S.loaded_report(log, "dnf")
+        finally: S.elf_bits = real
         self.assertEqual(rows[0], "system libraries games need that it loaded: libX11.so.6")
         self.assertTrue(len(rows) == 2 and rows[1].startswith("it looked for libXrandr.so.2 and did not find it: sudo dnf install 'libXrandr.so.2'"))
         self.assertEqual(S.loaded_report("no ld lines", "dnf"), [])
@@ -1811,7 +1814,9 @@ class Gui(unittest.TestCase):
             w.runner_get("kron4ek:wine-11.22-staging-amd64.tar.xz"); d = w.get_visible_dialog(); self.assertEqual(d.get_heading(), "Downloading Wine build")
             (args, kw), = calls; kw["on_line"]("40%"); self.assertEqual(d.get_extra_child().get_fraction(), 0.4); kw["then"](); self.assertIsNone(w.get_visible_dialog())
         finally: w.job = real
-        w.doctor_dialog([("OK", "fine"), ("WARN", "no Wine")]); d = w.get_visible_dialog(); self.assertEqual((d.get_heading(), d.get_body()), ("Doctor", "1 thing to look at")); d.force_close()
+        w.doctor_dialog([("OK", "fine"), ("WARN", "no Wine")]); d = w.get_visible_dialog()
+        try: self.assertEqual((d.get_title(), d.get_child().get_content().get_first_child().get_label()), ("Doctor", "1 thing to look at"))
+        finally: d.force_close()
 
     def test_14_saved_files_are_announced_while_the_job_runs(self):
         w = self.win; self.select("gui1"); calls = []; real, argv, poll = w.toast, S.gui_argv, S.LIVE_POLL
