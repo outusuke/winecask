@@ -21,7 +21,13 @@ def yaml_scalar(v):
 
 def parse_yaml(text):
     """The small subset bottle.yml uses: nested mappings, lists of plain values, quoted strings."""
-    rows = [(len(l) - len(l.lstrip(" ")), l.strip()) for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    rows = []
+    for l in text.splitlines():
+        if not l.strip() or l.lstrip().startswith("#"): continue
+        ind, t = len(l) - len(l.lstrip(" ")), l.strip()
+        # PyYAML wraps long values onto indented lines
+        if rows and ind > rows[-1][0] and re.match(r"[^:]+?:\s+\S", rows[-1][1]) and not rows[-1][1].startswith("- "): rows[-1] = (rows[-1][0], f"{rows[-1][1]} {t}")
+        else: rows.append((ind, t))
 
     def block(i, ind):
         if i < len(rows) and rows[i][1].startswith("- "):

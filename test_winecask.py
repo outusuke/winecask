@@ -1233,6 +1233,11 @@ Installed_Dependencies:
         self.assertEqual(y["Installed_Dependencies"], ["vcredist"]); self.assertEqual(y["External_Programs"]["abc"]["arguments"], "-windowed")
         self.assertEqual(S.parse_yaml("\n".join(S.yaml_dump({"a": {"b": "x: 'y'", "c": {}}, "d": [], "e": ["1"], "f": False}))), {"a": {"b": "x: 'y'", "c": {}}, "d": [], "e": ["1"], "f": False})
 
+    def test_yaml_folded_value(self):
+        y = S.parse_yaml("External_Programs:\n  a:\n    name: Transformice\n    path: /h/bottles/default/drive_c/Program\n      Files (x86)/Transformice/Transformice.exe\n    arguments: ''\nNext: 1\n")
+        self.assertEqual(y["External_Programs"]["a"]["path"], "/h/bottles/default/drive_c/Program Files (x86)/Transformice/Transformice.exe")
+        self.assertEqual(S.bottle_exe(y["External_Programs"]["a"]["path"]), "C:\\Program Files (x86)\\Transformice\\Transformice.exe"); self.assertEqual(y["Next"], "1")
+
     def test_import_folder(self):
         code, out, err = quiet(S.cmd_import, ["--no-init", self.src, "bt1"])
         self.assertEqual(code, 0, err)
