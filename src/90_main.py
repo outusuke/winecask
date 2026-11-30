@@ -4,7 +4,7 @@
 USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settings, a private home, a Wine prefix
 winecask run [options] NAME EXE                  play: controllers on, network as the prefix's net setting says
 winecask launch [options] NAME PROGRAM [ARGS]    run a program saved with 'program' (ARGS replace the saved ones)
-winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | remove PROG   saved programs of a prefix
+winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud|gamemode 0|1|default | remove PROG   saved programs of a prefix
 winecask dir [--yes] NAME list | recover | clear [FOLDER]   what programs saved in their own folders (--dir): copy it into the real folder, or discard it
 winecask fonts NAME [FILE|FAMILY...]             copy font files (or host families like DejaVu) into the prefix; no argument lists them
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables
@@ -16,7 +16,7 @@ winecask menu [--remove] NAME PROGRAM              application menu entry for a 
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings (no command at all opens it)
 winecask self-install [--remove]                 copy winecask to ~/.local/bin and add the window to the application menu
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
-winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, mangohud, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
+winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, mangohud, gamemode, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
 winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
 winecask runner list | available [--all] [--refresh] [--page N] [SOURCE]   Wine builds under ~/.local/share/winecask/runners; available lists downloads for this computer (kron4ek, ge-proton, owner/repo), kept for an hour
@@ -47,6 +47,7 @@ options of run and launch, for this run only:
   --env KEY=VALUE     add a variable (repeat)    --sync M  auto, ntsync, esync, fsync or off
   --dxvk 0|1          DXVK DLL overrides         --vkd3d 0|1   VKD3D-Proton DLL overrides
   --mangohud 0|1      MangoHud overlay           --debug SPEC  WINEDEBUG
+  --gamemode 0|1      Feral GameMode
   --no-pre            skip the prefix's pre_launch command
   --no-wait           don't wait for Wine's background processes
 The prefix's pre_launch command runs inside the sandbox; if it fails the program is not started."""

@@ -16,6 +16,10 @@ def passed_env(environ):
     return out
 
 
+def gamemode_on(cfg, profile, host):
+    return bool(cfg["gamemode"]) and profile == "run" and bool(host.get("gamemode_bin") and host.get("gamemode_bus"))
+
+
 def native_first(ov, dlls):
     """WINEDLLOVERRIDES text ov plus `dlls=n,b` for the DLLs it doesn't already mention."""
     named = {d for part in ov.split(";") for d in part.partition("=")[0].split(",")}
@@ -33,7 +37,7 @@ def display_choice(cfg, host):
     return wl, x, notes
 
 
-def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait, hud=False):
+def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait, hud=False, gm=False):
     rt, home = host["rt"], host["home"]
     path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     if runner_share: path = f"{runner_share}/bin:{path}"
@@ -47,6 +51,7 @@ def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait, hu
     if hud:
         env["MANGOHUD"] = "1"; env["MANGOHUD_DLSYM"] = "1"
         if host.get("mangohud_conf"): env["MANGOHUD_CONFIGFILE"] = f"{rt}/MangoHud.conf"
+    if gm: env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={rt}/bus"
     if cfg["winedebug"]: env["WINEDEBUG"] = cfg["winedebug"]
     env.setdefault("WINEDEBUG", WINE_DEBUG_DEFAULT)
     env.update(SYNC_ENV.get(cfg["sync"], {}))
@@ -119,11 +124,16 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     for r in cfg["share"]: a += ["--bind", r, r]
     hud = bool(cfg["mangohud"]) and profile == "run"
     if hud and host.get("mangohud_conf"): a += ["--ro-bind", host["mangohud_conf"], f"{rt}/MangoHud.conf"]
-    env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait, hud=hud)
+    gm = gamemode_on(cfg, profile, host)
+    if gm: a += ["--ro-bind", host["gamemode_bus"], f"{rt}/bus"]
+    elif cfg["gamemode"] and profile == "run":
+        notes.append("gamemode is on but gamemoderun is not installed (package gamemode); starting without it" if not host.get("gamemode_bin")
+                     else "gamemode is on but xdg-dbus-proxy or a D-Bus session bus is missing (winecask doctor); starting without it")
+    env = sandbox_env(name, cfg, host, wine=wine, runner_share=runner_share, wl=wl, x=x, environ=environ, wait=wait, hud=hud, gm=gm)
     for k in sorted(env): a += ["--setenv", k, env[k]]
     wd = cfg["workdir"]
     a += ["--chdir", cwd or (home + wd[1:] if wd.startswith("~") else wd) or home, "--"]
     if pre: a += [SH, "-c", PRE + (WRAP if wait else 'exec "$@"'), "winecask", pre]
     else: a += [SH, "-c", WRAP, "winecask"] if wait else []
-    a += (["mangohud"] if hud and host.get("mangohud_bin") else []) + list(command)
+    a += ([host["gamemode_bin"]] if gm else []) + (["mangohud"] if hud and host.get("mangohud_bin") else []) + list(command)
     return a, notes

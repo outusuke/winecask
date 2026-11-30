@@ -152,10 +152,33 @@ def overlay_line(o):
     return f"{o['folder']}  {n}, {o['size'] // 1024} KiB in {tilde(o['dir'])}/upper"
 
 
-def xauth_path(name):
-    """Where the scoped X cookie is written on the host: the runtime dir, or a private folder of ours where there is no usable one (containers, plain SSH logins)."""
+def run_path(name, ext):
+    """Where a file of one run is written on the host: the runtime dir, or a private folder of ours where there is no usable one (containers, plain SSH logins)."""
     rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return f"{rt if os.access(rt, os.W_OK) else DATA + '/run'}/winecask-{name}.xauth"
+    return f"{rt if os.access(rt, os.W_OK) else DATA + '/run'}/winecask-{name}.{ext}"
+
+
+def xauth_path(name):
+    return run_path(name, "xauth")
+
+
+def start_gamemode_bus(host):
+    """Run xdg-dbus-proxy so the sandbox reaches GameMode and nothing else on your session bus. -> (process, pipe to close when done) or None."""
+    sock = host["gamemode_bus"]
+    os.makedirs(os.path.dirname(sock), mode=0o700, exist_ok=True)
+    r, w = os.pipe()
+    try: p = subprocess.Popen([host["dbus_proxy"], f"--fd={w}", host["session_bus"], sock, "--filter", f"--talk={GAMEMODE_NAME}"], pass_fds=[w], stdin=subprocess.DEVNULL)
+    except OSError:
+        os.close(r); os.close(w); return None
+    os.close(w)
+    if select.select([r], [], [], 5)[0] and os.read(r, 1) == b"x": return p, r
+    os.close(r); p.kill(); p.wait(); return None
+
+
+def stop_gamemode_bus(p, r):
+    os.close(r)
+    try: p.wait(timeout=3)
+    except subprocess.TimeoutExpired: p.kill(); p.wait()
 
 
 def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=(), dirs=(), wait=True, cwd=None, pre=None):
@@ -165,8 +188,12 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
     if os.geteuid() == 0 and not dry: die("won't run as root: Wine and the sandbox are meant for a normal user")
     bwrap = need_bwrap() if not dry else (bwrap_features()[0] or "bwrap")
     xauth = None if dry else xauth_path(name)
-    host = host_info(xauth_dest=xauth)
+    host = host_info(xauth_dest=xauth, bus_dest=run_path(name, f"{os.getpid()}.bus"))
     host["wineserver"] = wineserver_for(wine) if wine else None
+    proxy = None
+    if gamemode_on(cfg, profile, host) and not dry:
+        proxy = start_gamemode_bus(host)
+        if not proxy: host["gamemode_bus"] = None
     net = True if o.get("--net") else False if o.get("--no-net") else None
     prog = seccomp_program(host["machine"], cfg["allow_syscall"], cfg["compat32"])
     if prog is None: die(f"no system-call filter for {host['machine']}; refusing to run unfiltered")
@@ -186,6 +213,7 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
             p.terminate(); return p.wait()
     finally:
         f.close()
+        if proxy: stop_gamemode_bus(*proxy)
         if xauth and os.path.exists(xauth): os.unlink(xauth)
         if host.get("overlay") and dirs:
             for n in overlay_notes(name, dirs): tell_saved(name, *n)
@@ -619,7 +647,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category other|game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud|gamemode 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category other|game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)
@@ -718,7 +746,7 @@ def cmd_show(a):
     for k in LISTS:
         for v in cfg[k]: print(f"  {k:<14} {v}")
     if cfg["programs"]: print("  programs\n" + "\n".join(f"    {l}" for l in program_lines(cfg)))
-    host = host_info(); host["wineserver"] = wineserver_for(wine) if wine else None
+    host = host_info(bus_dest=run_path(name, "bus")); host["wineserver"] = wineserver_for(wine) if wine else None
     print(f"  dir overlay    {'yes: --dir makes the program folder writable, the original stays unchanged' if host['overlay'] else 'no (needs bubblewrap 0.11): --dir shares the folder read-only'}")
     for x in overlay_folders(name): print(f"    {overlay_line(x)}")
     argv, notes = sandbox(name, cfg, profile, [wine or "wine", "WINE-ARGS"], host=host, wine=wine, runner_share=share, pre=cfg["pre_launch"] if profile == "run" else None)

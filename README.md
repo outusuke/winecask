@@ -18,7 +18,7 @@ winecask gui
 - Own machine id, a clean environment, and a built-in syscall filter. No user namespaces inside.
 - No network unless the prefix or `--net` allows it.
 - Only your display's X11 cookie is passed, not `.Xauthority`.
-- Extra access is opt-in per prefix: `share` / `share_ro` folders, `dir`, `hidraw`, `usb`, `webcam`, `print`, `allow_syscall`. `winecask show` lists it.
+- Extra access is opt-in per prefix: `share` / `share_ro` folders, `dir`, `hidraw`, `usb`, `webcam`, `print`, `gamemode`, `allow_syscall`. `winecask show` lists it.
 
 `install` gets no controllers and no network, `tricks` gets network and no controllers, `run` gets controllers and the prefix's `net` setting.
 
@@ -39,11 +39,11 @@ winecask dir NAME clear     # discard them
 
 ## Settings
 
-`winecask set NAME KEY VALUE` writes `~/.config/winecask/NAME.conf`. Keys: `runner`, `net`, `gpu`, `sound`, `display`, `hidraw`, `usb`, `webcam`, `print`, `compat32`, `dir`, `dxvk`, `vkd3d`, `mangohud`, `sync`, `winedebug`, `winver`, `workdir`, `pre_launch`, `dll_overrides`, `share`, `share_ro`, `allow_syscall`, `setenv`. List keys take `-value` to remove.
+`winecask set NAME KEY VALUE` writes `~/.config/winecask/NAME.conf`. Keys: `runner`, `net`, `gpu`, `sound`, `display`, `hidraw`, `usb`, `webcam`, `print`, `compat32`, `dir`, `dxvk`, `vkd3d`, `mangohud`, `gamemode`, `sync`, `winedebug`, `winver`, `workdir`, `pre_launch`, `dll_overrides`, `share`, `share_ro`, `allow_syscall`, `setenv`. List keys take `-value` to remove.
 
 Wine builds: `winecask runner add FILE.tar.xz` unpacks a build you downloaded. `winecask runner available [--all] [kron4ek|ge-proton|owner/repo]` lists downloads from GitHub releases that fit this computer (`--all`: every file, `--page N`: older releases, `--refresh`: skip the one-hour cache; if GitHub can't be reached the last list is shown); `winecask runner add kron4ek:FILE` or `runner add https://…/FILE.tar.xz` downloads and unpacks one. Downloads run on the host, outside the sandbox, over https only; the checksum is checked when the release publishes one, otherwise winecask says it is not verified. Pick the build with `winecask set NAME runner BUILD` or in the GUI (Settings, Wine to use; "System Wine" is the first choice). Proton builds (`files/bin/wine`) work too. `winecask runner remove [--yes] NAME` deletes a build, unless a prefix's `runner` setting uses it (it says which); the GUI has Remove a build in the same row group.
 
-Other commands: `env` (per-prefix variables), `program` and `launch` (saved programs; each can turn DXVK, VKD3D-Proton and MangoHud on or off for itself, `program NAME set PROG mangohud 0`, or from the gear button in the GUI), `fonts` (copy host fonts into the prefix; many apps ignore system fonts), `runner` (see below), `desktop` (open .exe/.msi with a prefix), `uninstall` (list a prefix's installed programs, or run one's own uninstaller; the GUI has an Uninstall button), `ps` (what is running, in which prefix, for how long), `stop NAME|--all|--pid PID` (ask the programs to quit, kill what stays), `diagnose` (read a Wine log and list the missing DLLs and system libraries with install commands, the plugins loaded from the program's folder, and the module a crash address falls in: `winecask launch --debug +loaddll,err+all NAME PROG > log.txt 2>&1; winecask diagnose log.txt`), `doctor` (check bubblewrap, the system libraries each Wine build's own files need but this computer lacks (32-bit and 64-bit) with the command to install them,, ntsync, GPU, Vulkan, MangoHud, sound, display, fonts, winetricks).
+Other commands: `env` (per-prefix variables), `program` and `launch` (saved programs; each can turn DXVK, VKD3D-Proton, MangoHud and GameMode on or off for itself, `program NAME set PROG mangohud 0`, or from the gear button in the GUI), `fonts` (copy host fonts into the prefix; many apps ignore system fonts), `runner` (see below), `desktop` (open .exe/.msi with a prefix), `uninstall` (list a prefix's installed programs, or run one's own uninstaller; the GUI has an Uninstall button), `ps` (what is running, in which prefix, for how long), `stop NAME|--all|--pid PID` (ask the programs to quit, kill what stays), `diagnose` (read a Wine log and list the missing DLLs and system libraries with install commands, the plugins loaded from the program's folder, and the module a crash address falls in: `winecask launch --debug +loaddll,err+all NAME PROG > log.txt 2>&1; winecask diagnose log.txt`), `doctor` (check bubblewrap, the system libraries each Wine build's own files need but this computer lacks (32-bit and 64-bit) with the command to install them,, ntsync, GPU, Vulkan, MangoHud, GameMode, sound, display, fonts, winetricks).
 
 ## GUI
 
@@ -63,7 +63,7 @@ Needs Python 3.8+, `bubblewrap` and a Wine; `winetricks` is optional.
 
 ## Limits
 
-- No D-Bus, so no portals or file chooser from inside; put needed folders in `share`.
+- No D-Bus, so no portals or file chooser from inside; put needed folders in `share`. The one exception is `gamemode`: it runs the program under [GameMode](https://github.com/FeralInteractive/gamemode) and winecask starts `xdg-dbus-proxy` so the sandbox reaches the GameMode service and nothing else on your session bus (packages `gamemode` and `xdg-dbus-proxy`).
 - Wayland access is all-or-nothing; X11 clients are not isolated from each other.
 - No Steam, Proton or anti-cheat games.
 - DXVK, VKD3D and MangoHud (OpenGL and Vulkan) are untested (the development machine has no Vulkan GPU).

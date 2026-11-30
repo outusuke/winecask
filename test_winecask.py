@@ -120,6 +120,12 @@ class Conf(unittest.TestCase):
         self.assertIn("program.p.mangohud=0", S.render_conf("n", c)); self.assertEqual(S.program_tags(c["programs"]["p"]), "DXVK on, MangoHud off")
         S.set_program(c, "p", "mangohud", "default"); self.assertEqual(c["programs"]["p"]["mangohud"], ""); self.assertIsNotNone(S.set_program(c, "p", "mangohud", "2")); self.assertIsNotNone(S.set_program(c, "p", "net", "1"))
 
+    def test_gamemode_setting_overrides_and_program_switch(self):
+        c = S.default_conf(); self.assertFalse(c["gamemode"]); self.assertIsNone(S.set_value(c, "gamemode", "1")); self.assertIn("gamemode=1", S.render_conf("n", c))
+        self.assertFalse(S.with_overrides(c, {"--gamemode": "0"})["gamemode"]); self.assertTrue(c["gamemode"])
+        S.set_program(c, "p", "exe", "x.exe"); S.set_program(c, "p", "gamemode", "0")
+        self.assertFalse(S.program_cfg(c, c["programs"]["p"])["gamemode"]); self.assertIn("program.p.gamemode=0", S.render_conf("n", c)); self.assertEqual(S.program_tags(c["programs"]["p"]), "GameMode off")
+
     def test_program_switches_reach_launch(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ps1"]); quiet(S.cmd_set, ["ps1", "mangohud", "1"]); quiet(S.cmd_program, ["ps1", "add", "g", "C:\\g.exe"])
         self.assertIn("--setenv MANGOHUD 1", quiet(S.cmd_launch, ["--dry-run", "ps1", "g"])[1])
@@ -253,6 +259,19 @@ class XauthPlace(unittest.TestCase):
         self.assertEqual(oct(os.stat(dest).st_mode & 0o777), "0o600")
 
 
+class GamemodeBus(unittest.TestCase):
+    def host(self, proxy):
+        return {"dbus_proxy": proxy, "session_bus": "unix:path=/b", "gamemode_bus": f"{TMP}/gmbus/run/bus"}
+
+    def test_proxy_runs_until_it_is_stopped(self):
+        px = fake_bin(f"{TMP}/gmpx", **{"xdg-dbus-proxy": 'fd=${1#--fd=}\neval "printf x >&$fd"\nwhile sleep 0.05; do eval "printf . >&$fd" || exit 0; done'})
+        p, r = S.start_gamemode_bus(self.host(f"{px}/xdg-dbus-proxy")); self.assertIsNone(p.poll())
+        S.stop_gamemode_bus(p, r); self.assertIsNotNone(p.poll())
+
+    def test_proxy_that_never_gets_ready_is_given_up(self):
+        self.assertIsNone(S.start_gamemode_bus(self.host("/bin/true"))); self.assertIsNone(S.start_gamemode_bus(self.host(f"{TMP}/no-such-proxy")))
+
+
 class Sandbox(unittest.TestCase):
     def p(self, profile="run", cfg=None, host=None, **k):
         c = S.default_conf(); c.update(cfg or {})
@@ -360,6 +379,16 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(self.p(host=fake_host(mangohud_bin=True))[0][-2:], ["/w/bin/wine", "x.exe"])
         for a in (self.p(host=fake_host(mangohud_conf=conf))[0], self.p("install", cfg={"mangohud": True}, host=fake_host(mangohud_conf=conf))[0]):
             self.assertNotIn("MANGOHUD", a); self.assertNotIn("MANGOHUD_CONFIGFILE", a)
+
+    def test_gamemode(self):
+        bus = "/run/user/1000/winecask-g.1.bus"; h = fake_host(gamemode_bin="/usr/games/gamemoderun", gamemode_bus=bus)
+        a, notes = self.p(cfg={"gamemode": True}, host=h)
+        self.assertTrue(has(a, "--ro-bind", bus, "/run/user/1000/bus")); self.assertTrue(has(a, "--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"))
+        self.assertEqual(a[-3:], ["/usr/games/gamemoderun", "/w/bin/wine", "x.exe"]); self.assertEqual(notes, [])
+        a = self.p(cfg={"gamemode": True, "mangohud": True}, host=fake_host(gamemode_bin="/usr/games/gamemoderun", gamemode_bus=bus, mangohud_bin=True))[0]; self.assertEqual(a[-4:], ["/usr/games/gamemoderun", "mangohud", "/w/bin/wine", "x.exe"])
+        for a in (self.p(host=h)[0], self.p("install", cfg={"gamemode": True}, host=h)[0]): self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", a); self.assertNotIn("/usr/games/gamemoderun", a)
+        a, notes = self.p(cfg={"gamemode": True}); self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", a); self.assertIn("gamemoderun is not installed", notes[0])
+        a, notes = self.p(cfg={"gamemode": True}, host=fake_host(gamemode_bin="/usr/games/gamemoderun")); self.assertNotIn("/usr/games/gamemoderun", a); self.assertIn("xdg-dbus-proxy", notes[0])
 
     def test_sync_dxvk_vkd3d_and_debug(self):
         a = self.p(cfg={"sync": "fsync", "winedebug": "err+all", "dxvk": True, "vkd3d": True})[0]
@@ -872,7 +901,7 @@ class Commands(unittest.TestCase):
         self.assertNotIn("/dev/ntsync", out)
         out = quiet(S.cmd_run, ["--dry-run", "--no-pre", "r1", "winecfg"])[1]; self.assertNotIn("echo hi", out); self.assertIn("--setenv A 1", out)
         self.assertEqual(S.load_conf("r1")["sync"], "auto")
-        for bad in (["--sync", "x"], ["--dxvk", "2"], ["--mangohud", "2"], ["--env", "bad"], ["--env"]): self.assertEqual(quiet(S.cmd_run, ["--dry-run", *bad, "r1", "winecfg"])[0], 1, bad)
+        for bad in (["--sync", "x"], ["--dxvk", "2"], ["--mangohud", "2"], ["--gamemode", "2"], ["--env", "bad"], ["--env"]): self.assertEqual(quiet(S.cmd_run, ["--dry-run", *bad, "r1", "winecfg"])[0], 1, bad)
 
     def test_programs_and_launch(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pg"]); d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/game.exe"; open(exe, "w").close()
@@ -1148,7 +1177,7 @@ class Procs(unittest.TestCase):
     def test_labels(self):
         W = "/w/bin/wine"
         for cmd, label in (([W, "/g/Chess.exe", "-x"], "Chess.exe"), ([W, "winecfg"], "winecfg"), ([W, "msiexec", "/i", "/g/Setup.msi"], "Setup.msi"),
-                           ([W, "start", "/unix", "/g/a.lnk"], "a.lnk"), ([W], "wine"), (["/usr/bin/winetricks", "vcrun2022", "corefonts", "dotnet48"], "winetricks vcrun2022 corefonts"), ([S.SH], "shell")):
+                           ([W, "start", "/unix", "/g/a.lnk"], "a.lnk"), ([W], "wine"), (["/usr/bin/winetricks", "vcrun2022", "corefonts", "dotnet48"], "winetricks vcrun2022 corefonts"), ([S.SH], "shell"), (["/usr/games/gamemoderun", "mangohud", W, "/g/Chess.exe"], "Chess.exe")):
             self.assertEqual(S.run_label(cmd), label, cmd)
         for kw in ({"wait": True}, {"wait": False}, {"wait": True, "pre": "touch x"}, {"wait": False, "pre": "touch x"}):
             n, cmd = S.parse_run(self.argv("pz", "run", [W, "/g/Chess.exe"], **kw))
@@ -1228,6 +1257,14 @@ class Doctor(unittest.TestCase):
             os.makedirs(f"{TMP}/layers"); open(f"{TMP}/layers/MangoHud.x86_64.json", "w").close(); self.assertEqual(S.mangohud_row()[0], "OK")
             os.unlink(f"{TMP}/layers/MangoHud.x86_64.json"); os.environ["PATH"] = fake_bin(f"{TMP}/mh1", mangohud=""); self.assertEqual(S.mangohud_row()[0], "OK")
         finally: S.VULKAN_LAYER_DIRS = saved
+
+    def test_gamemode_row(self):
+        saved = S.gamemoderun_path, os.environ["PATH"]
+        try:
+            S.gamemoderun_path = lambda: None; self.assertEqual(S.gamemode_row()[0], "NOTE")
+            S.gamemoderun_path = lambda: "/g"; os.environ["PATH"] = fake_bin(f"{TMP}/gm0", true=""); self.assertEqual(S.gamemode_row()[0], "NOTE")
+            os.environ["PATH"] = fake_bin(f"{TMP}/gm1", **{"xdg-dbus-proxy": ""}); self.assertEqual(S.gamemode_row()[0], "OK")
+        finally: S.gamemoderun_path, os.environ["PATH"] = saved
 
     def test_fonts(self):
         d = f"{TMP}/hostfonts"; os.makedirs(d); S.FONT_DIRS = (d,)
@@ -1713,7 +1750,7 @@ class Gui(unittest.TestCase):
     def test_9_settings_are_grouped_into_tabs(self):
         w = self.win; pages = w.views.get_pages()
         self.assertEqual([pages.get_item(i).get_title() for i in range(pages.get_n_items())], ["Programs", "Components", "Settings", "Sandbox"])
-        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "dir", "hidraw", "usb", "webcam", "print", "compat32", "dxvk", "vkd3d", "mangohud"]))
+        self.assertEqual(sorted(w.rows), sorted(["net", "gpu", "sound", "dir", "hidraw", "usb", "webcam", "print", "compat32", "dxvk", "vkd3d", "mangohud", "gamemode"]))
         self.assertTrue(w.switcher.get_visible())
 
     def test_10_about_dialog(self):

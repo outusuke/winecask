@@ -18,7 +18,8 @@ GUI_DEPS = (("Core fonts", "Arial, Times New Roman, Courier...", "corefonts", No
             ("VKD3D-Proton", "Direct3D 12 over Vulkan (needs a Vulkan GPU); turns its option on", "vkd3d", "vkd3d"))
 GUI_RUN_SWITCHES = (("dxvk", "DXVK", "Direct3D 9-11 over Vulkan; the DLLs must be in the prefix (winetricks dxvk)"),
                     ("vkd3d", "VKD3D-Proton", "Direct3D 12 over Vulkan; the DLLs must be in the prefix"),
-                    ("mangohud", "MangoHud", "Performance overlay for OpenGL and Vulkan games; needs MangoHud installed on this computer"))
+                    ("mangohud", "MangoHud", "Performance overlay for OpenGL and Vulkan games; needs MangoHud installed on this computer"),
+                    ("gamemode", "GameMode", "Performance mode while it runs; needs gamemode and xdg-dbus-proxy installed, and lets the program reach the GameMode service"))
 def runner_choices(current):
     """-> (labels, values, selected index) of the Wine build list: System Wine first, installed builds, then a custom setting that is neither."""
     system, names = resolve_runner("")[0], list_runners()
@@ -362,7 +363,7 @@ def gui_load():
             wine, launch = self.group(sets, "Wine", "Used on every run (winecask run has flags for a single run)"), self.group(sets, "Start")
             self.winver = Adw.ComboRow(title="Windows version", subtitle="Applied through winecfg before the next run", model=Gtk.StringList.new(["(default)", *WINVERS]))
             self.winver.connect("notify::selected", self.on_winver); wine.add(self.winver)
-            self.switch_rows(wine, ("dxvk", "vkd3d", "mangohud"))
+            self.switch_rows(wine, ("dxvk", "vkd3d", "mangohud", "gamemode"))
             adv = Adw.ExpanderRow(title="Advanced", subtitle="Synchronization and Wine debug output"); wine.add(adv)
             self.sync = Adw.ComboRow(title="Synchronization", subtitle="esync, fsync and off also keep /dev/ntsync out of the sandbox", model=Gtk.StringList.new(list(SYNC_MODES)))
             self.sync.connect("notify::selected", self.on_sync); adv.add_row(self.sync)

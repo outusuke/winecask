@@ -44,6 +44,12 @@ def mangohud_row():
     return "NOTE", "MangoHud not installed: the mangohud setting does nothing without it (package mangohud)"
 
 
+def gamemode_row():
+    if not gamemoderun_path(): return "NOTE", "GameMode not installed: the gamemode setting does nothing without it (package gamemode)"
+    if not shutil.which("xdg-dbus-proxy"): return "NOTE", "xdg-dbus-proxy not installed: the sandbox can't reach the GameMode service without it"
+    return "OK", "GameMode found: winecask set NAME gamemode 1"
+
+
 def fonts_row():
     missing = [f for f in FONT_FAMILIES if not host_fonts(f)]
     if not missing: return "OK", f"fonts for 'winecask fonts': {', '.join(FONT_FAMILIES)}"
@@ -102,6 +108,7 @@ def doctor_checks():
     rows.append(("OK" if gpu else "WARN", "GPU devices present" if gpu else "no /dev/dri or /dev/nvidia*: no GPU for DXVK/VKD3D"))
     rows.append(vulkan_row())
     rows.append(mangohud_row())
+    rows.append(gamemode_row())
     rows.append(fonts_row())
     rows += winetricks_rows()
     if h["hidraw"]: rows.append(("NOTE", f"{len(h['hidraw'])} /dev/hidraw* device(s): pads Wine reads raw need 'winecask set NAME hidraw 1', which also exposes raw keyboards to that prefix"))

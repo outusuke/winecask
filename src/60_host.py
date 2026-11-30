@@ -43,8 +43,12 @@ def bwrap_features():
         return None, "", False, False
 
 
-def host_info(environ=None, xauth_dest=None):
-    """Everything the sandbox builder needs to know about this machine, as a plain dict (tests make their own). xauth_dest: where to write the scoped X cookie."""
+def gamemoderun_path():
+    return shutil.which("gamemoderun") or shutil.which("gamemoderun", path="/usr/games")
+
+
+def host_info(environ=None, xauth_dest=None, bus_dest=None):
+    """Everything the sandbox builder needs to know about this machine, as a plain dict (tests make their own). xauth_dest: where to write the scoped X cookie. bus_dest: where the filtered session bus socket for GameMode goes."""
     env = os.environ if environ is None else environ
     uid = os.getuid()
     rt = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
@@ -82,6 +86,12 @@ def host_info(environ=None, xauth_dest=None):
     xc = env.get("XDG_CONFIG_HOME") or f"{HOME}/.config"
     h["mangohud_conf"] = f"{xc}/MangoHud/MangoHud.conf" if os.path.isfile(f"{xc}/MangoHud/MangoHud.conf") else None
     h["mangohud_bin"] = bool(shutil.which("mangohud"))
+    bus = env.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={rt}/bus"
+    m = re.match(r"unix:path=([^,]+)", bus)
+    h["session_bus"] = bus if not m or os.path.exists(m.group(1)) else None
+    h["dbus_proxy"] = shutil.which("xdg-dbus-proxy")
+    h["gamemode_bin"] = gamemoderun_path()
+    h["gamemode_bus"] = bus_dest if h["dbus_proxy"] and h["session_bus"] else None
     h["cups"] = "/run/cups/cups.sock" if os.path.exists("/run/cups/cups.sock") else None
     h["hide_dirs"] = [d for d in HIDE_DIRS if os.path.isdir(d) and not os.path.islink(d) and not HOME.startswith(d + "/") and d != HOME]
     h["hide_files"] = sorted({f for p in HIDE_FILES for f in glob.glob(p) if os.path.isfile(f)})

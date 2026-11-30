@@ -34,6 +34,7 @@ def run_label(cmd):
     c = list(cmd)
     if c == [SH]: return "shell"
     if c[:2] == [SH, "-c"] and c[3:4] == ["winecask"]: c = c[5:] if c[2].startswith(PRE) else c[4:]
+    while c and os.path.basename(c[0]) in ("gamemoderun", "mangohud"): c = c[1:]
     if not c: return "?"
     first = os.path.basename(c[0])
     if first not in ("wine", "wine64"): return " ".join([first] + c[1:3])

@@ -38,6 +38,7 @@ PASS_PREFIXES = ("DXVK_", "VKD3D_", "PROTON_", "MANGOHUD_", "__GL_", "__NV_", "_
 ENV_KEEP = ("LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_TIME", "LC_NUMERIC", "LC_COLLATE", "LC_MONETARY", "TERM", "COLORTERM", "TZ", "XDG_CURRENT_DESKTOP")
 # winecask decides these itself; neither the host nor the setenv setting can change them.
 ENV_DENY = ("HOME", "USER", "LOGNAME", "PATH", "XDG_RUNTIME_DIR", "WINEPREFIX", "WINESERVER", "WINELOADER", "WINEDLLPATH", "WINE", "WINEARCH", "LD_PRELOAD", "LD_LIBRARY_PATH", "WINECASK_ACTIVE")
+GAMEMODE_NAME = "com.feralinteractive.GameMode"
 WINE_DEBUG_DEFAULT = "-all"                      # Wine's own logging costs frame time; set WINEDEBUG to get it back
 DLL_OVERRIDES_DEFAULT = "winemenubuilder.exe=d;winedbg.exe=d"  # no menu entries (they'd only land in the private home); a crash just ends, no Wine debugger
 
@@ -47,7 +48,7 @@ HIDE_FILES = ("/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/sudoers", "/e
 HIDE_SYS = "/sys/devices/virtual/dmi/id"       # serial numbers of the machine
 
 # Prefix settings (key=value files in ~/.config/winecask/NAME.conf).
-SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False, "mangohud": False}
+SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False, "mangohud": False, "gamemode": False}
 LISTS = ("share", "share_ro", "allow_syscall", "setenv")
 SYNC_MODES = ("auto", "ntsync", "esync", "fsync", "off")
 WINVERS = ("win11", "win10", "win81", "win8", "win7", "vista", "win2008r2", "win2008", "win2003", "winxp", "win2k", "winme", "win98", "win95", "nt40")
@@ -64,13 +65,13 @@ SYNC_DEVICE = ("auto", "ntsync")
 DXVK_DLLS = ("d3d9", "d3d10core", "d3d11", "dxgi")
 VKD3D_DLLS = ("d3d12", "d3d12core")
 # Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
-PROGRAM_SWITCHES = ("dxvk", "vkd3d", "mangohud")
+PROGRAM_SWITCHES = ("dxvk", "vkd3d", "mangohud", "gamemode")
 PROGRAM_CHOICES = {"display": r"(?:auto|wayland|x11|both)?", "sync": f"(?:{'|'.join(SYNC_MODES)})?", "winver": TEXTS["winver"], "winedebug": TEXTS["winedebug"]}
 PROGRAM_CATEGORIES = {"other": "", "game": "Game", "utility": "Utility", "office": "Office", "graphics": "Graphics", "audiovideo": "AudioVideo", "development": "Development", "network": "Network", "education": "Education", "system": "System"}
 PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES}, **PROGRAM_CHOICES, "category": f"(?:{'|'.join(PROGRAM_CATEGORIES)})?"}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
-RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--debug"), ("--env",))
-OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--debug": "winedebug"}
+RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--gamemode", "--debug"), ("--env",))
+OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--gamemode": "gamemode", "--debug": "winedebug"}
 SETTINGS_HELP = {
     "net": "0/1: network while playing (installs have none, winetricks has it)",
     "gpu": "0/1: GPU devices (/dev/dri, NVIDIA)",
@@ -84,6 +85,7 @@ SETTINGS_HELP = {
     "dxvk": "0/1: DXVK DLL overrides (d3d9, d3d10core, d3d11, dxgi = native,builtin); the DLLs must be in the prefix (winecask tricks NAME dxvk)",
     "vkd3d": "0/1: VKD3D-Proton DLL overrides (d3d12, d3d12core = native,builtin); the DLLs must be in the prefix",
     "mangohud": "0/1: MangoHud overlay while playing (OpenGL and Vulkan games); your MangoHud.conf is used when there is one",
+    "gamemode": "0/1: run under Feral GameMode while playing; the program can reach only the GameMode service of your session bus (needs gamemode and xdg-dbus-proxy)",
     "share": "folder shared read-write: winecask set NAME share /games   (a value starting with - removes it)",
     "share_ro": "folder shared read-only",
     "allow_syscall": "let one blocked system call through (userfaultfd, io_uring, mbind...)",
