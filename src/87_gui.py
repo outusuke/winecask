@@ -98,6 +98,7 @@ def program_tags(p):
     """Short text for a saved program's own DXVK, VKD3D and MangoHud choices, e.g. 'MangoHud on'."""
     names = {k: title for k, title, _s in GUI_RUN_SWITCHES}
     tags = [f"{names[k]} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_SWITCHES if p[k]]
+    tags += [f"{k} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_PERMISSIONS if p[k]]
     return ", ".join(tags + [f"{k} {p[k]}" for k in PROGRAM_CHOICES if p[k]])
 
 
@@ -716,6 +717,10 @@ def gui_load():
             for key, title, sub in (x for x in GUI_RUN_SWITCHES if x[0] in PROGRAM_SWITCHES):
                 row = Adw.ComboRow(title=title, subtitle=sub, model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
                 row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); g.add(row)
+            perms = Adw.ExpanderRow(title="Sandbox permissions", subtitle="Same as prefix follows the prefix's setting"); g.add(perms)
+            for key, title in (("net", "Network"), ("gpu", "GPU"), ("sound", "Sound"), ("hidraw", "Raw controllers"), ("usb", "USB devices"), ("webcam", "Webcams"), ("print", "Printing")):
+                row = Adw.ComboRow(title=title, subtitle=SETTINGS_HELP[key].partition(": ")[2], model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
+                row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); perms.add_row(row)
             for key, title, vals in (("display", "Display", GUI_DISPLAYS), ("sync", "Synchronization", SYNC_MODES), ("winver", "Windows version", WINVERS)):
                 row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"Same as prefix ({cfg[key] or 'default'})", *vals]), selected=vals.index(p[key]) + 1 if p[key] in vals else 0)
                 row.connect("notify::selected", lambda r, _p, key=key, vals=vals: self.set_program_field(name, key, "" if r.get_selected() == 0 else vals[r.get_selected() - 1])); g.add(row)

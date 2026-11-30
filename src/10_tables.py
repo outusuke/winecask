@@ -64,11 +64,13 @@ SYNC_ENV = {"ntsync": {"WINEESYNC": "0", "WINEFSYNC": "0"}, "esync": {"WINEESYNC
 SYNC_DEVICE = ("auto", "ntsync")
 DXVK_DLLS = ("d3d9", "d3d10core", "d3d11", "dxgi")
 VKD3D_DLLS = ("d3d12", "d3d12core")
-# Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
+# Saved programs (program.NAME.FIELD=value lines of the settings file). Their list fields add to the prefix's list (env is setenv).
+PROGRAM_LISTS = {"env": "setenv", "share": "share", "share_ro": "share_ro"}
 PROGRAM_SWITCHES = ("dxvk", "vkd3d", "mangohud", "gamemode")
+PROGRAM_PERMISSIONS = ("net", "gpu", "sound", "hidraw", "usb", "webcam", "print")     # kept apart from the switches: Bottles has no such settings
 PROGRAM_CHOICES = {"display": r"(?:auto|wayland|x11|both)?", "sync": f"(?:{'|'.join(SYNC_MODES)})?", "winver": TEXTS["winver"], "winedebug": TEXTS["winedebug"]}
 PROGRAM_CATEGORIES = {"other": "", "game": "Game", "utility": "Utility", "office": "Office", "graphics": "Graphics", "audiovideo": "AudioVideo", "development": "Development", "network": "Network", "education": "Education", "system": "System"}
-PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES}, **PROGRAM_CHOICES, "category": f"(?:{'|'.join(PROGRAM_CATEGORIES)})?"}
+PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES + PROGRAM_PERMISSIONS}, **PROGRAM_CHOICES, "category": f"(?:{'|'.join(PROGRAM_CATEGORIES)})?"}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
 RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--gamemode", "--debug"), ("--env",))
 OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--gamemode": "gamemode", "--debug": "winedebug"}

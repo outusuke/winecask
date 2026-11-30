@@ -75,11 +75,13 @@ SYNC_ENV = {"ntsync": {"WINEESYNC": "0", "WINEFSYNC": "0"}, "esync": {"WINEESYNC
 SYNC_DEVICE = ("auto", "ntsync")
 DXVK_DLLS = ("d3d9", "d3d10core", "d3d11", "dxgi")
 VKD3D_DLLS = ("d3d12", "d3d12core")
-# Saved programs (program.NAME.FIELD=value lines of the settings file); env is a list like the prefix's setenv.
+# Saved programs (program.NAME.FIELD=value lines of the settings file). Their list fields add to the prefix's list (env is setenv).
+PROGRAM_LISTS = {"env": "setenv", "share": "share", "share_ro": "share_ro"}
 PROGRAM_SWITCHES = ("dxvk", "vkd3d", "mangohud", "gamemode")
+PROGRAM_PERMISSIONS = ("net", "gpu", "sound", "hidraw", "usb", "webcam", "print")     # kept apart from the switches: Bottles has no such settings
 PROGRAM_CHOICES = {"display": r"(?:auto|wayland|x11|both)?", "sync": f"(?:{'|'.join(SYNC_MODES)})?", "winver": TEXTS["winver"], "winedebug": TEXTS["winedebug"]}
 PROGRAM_CATEGORIES = {"other": "", "game": "Game", "utility": "Utility", "office": "Office", "graphics": "Graphics", "audiovideo": "AudioVideo", "development": "Development", "network": "Network", "education": "Education", "system": "System"}
-PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES}, **PROGRAM_CHOICES, "category": f"(?:{'|'.join(PROGRAM_CATEGORIES)})?"}
+PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "dir": r"[01]?", **{k: r"[01]?" for k in PROGRAM_SWITCHES + PROGRAM_PERMISSIONS}, **PROGRAM_CHOICES, "category": f"(?:{'|'.join(PROGRAM_CATEGORIES)})?"}
 # Per-run flags of run and launch: (switches, flags with a value, flags that may repeat).
 RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--gamemode", "--debug"), ("--env",))
 OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--gamemode": "gamemode", "--debug": "winedebug"}
@@ -282,7 +284,7 @@ def render_conf(name, cfg):
     out += [f"{k}={v}" for k in LISTS for v in cfg[k]]
     for n, p in cfg["programs"].items():
         out += [f"program.{n}.{k}={p[k]}" for k in PROGRAM_TEXTS if p[k]]
-        out += [f"program.{n}.env={v}" for v in p["env"]]
+        out += [f"program.{n}.{k}={v}" for k in PROGRAM_LISTS for v in p[k]]
     return "\n".join(out) + "\n"
 
 
@@ -336,16 +338,16 @@ def set_value(cfg, key, value):
 
 
 def set_program(cfg, prog, field, value):
-    """Change one field of a saved program (made when new); an env value starting with '-' removes that variable. Returns an error text or None."""
+    """Change one field of a saved program (made when new); a list value (env, share, share_ro) starting with '-' removes it. Returns an error text or None."""
     if not name_ok(prog): return f"'{prog}' is not a usable program name"
-    if field != "env" and field not in PROGRAM_TEXTS: return f"unknown program field '{field}'; known: {', '.join(list(PROGRAM_TEXTS) + ['env'])}"
-    p = copy.deepcopy(cfg["programs"].get(prog) or {**{k: "" for k in PROGRAM_TEXTS}, "env": []})
-    if (field in PROGRAM_SWITCHES or field in PROGRAM_CHOICES or field == "category") and value == "default": value = ""
-    if field == "env":
-        tmp = {"setenv": p["env"]}
-        e = set_value(tmp, "setenv", value)
+    if field not in PROGRAM_LISTS and field not in PROGRAM_TEXTS: return f"unknown program field '{field}'; known: {', '.join(list(PROGRAM_TEXTS) + list(PROGRAM_LISTS))}"
+    p = copy.deepcopy(cfg["programs"].get(prog) or {**{k: "" for k in PROGRAM_TEXTS}, **{k: [] for k in PROGRAM_LISTS}})
+    if (field in PROGRAM_SWITCHES or field in PROGRAM_PERMISSIONS or field in PROGRAM_CHOICES or field == "category") and value == "default": value = ""
+    if field in PROGRAM_LISTS:
+        tmp = {PROGRAM_LISTS[field]: p[field]}
+        e = set_value(tmp, PROGRAM_LISTS[field], value)
         if e: return e
-        p["env"] = tmp["setenv"]
+        p[field] = tmp[PROGRAM_LISTS[field]]
     else:
         if not re.fullmatch(PROGRAM_TEXTS[field], value): return f"'{value}' is not valid for {field}"
         if field == "args":
@@ -361,20 +363,21 @@ def program_lines(cfg):
     for n, p in cfg["programs"].items():
         out.append(f"{n:<16} {p['exe']} {p['args']}".rstrip())
         if p["workdir"]: out.append(f"{'':<16} workdir {p['workdir']}")
-        out += [f"{'':<16} {k} {p[k]}" for k in (*PROGRAM_SWITCHES, *PROGRAM_CHOICES, "category") if p[k]]
+        out += [f"{'':<16} {k} {p[k]}" for k in (*PROGRAM_PERMISSIONS, *PROGRAM_SWITCHES, *PROGRAM_CHOICES, "category") if p[k]]
         if p["dir"] == "1": out.append(f"{'':<16} dir 1 (starts in its folder; saves there go to this prefix, the original is never changed)")
-        out += [f"{'':<16} env {v}" for v in p["env"]]
+        out += [f"{'':<16} {k} {v}" for k in PROGRAM_LISTS for v in p[k]]
     return out
 
 
 def program_cfg(cfg, prog):
-    """The prefix settings as this saved program runs: its variables on top of the prefix's, its workdir, display, sync, Windows version, WINEDEBUG and DXVK, VKD3D and MangoHud choices instead."""
+    """The prefix settings as this saved program runs: its variables and shared folders added to the prefix's, its workdir, sandbox permissions, display, sync, Windows version, WINEDEBUG and DXVK, VKD3D and MangoHud choices instead."""
     c = copy.deepcopy(cfg)
-    for k in PROGRAM_SWITCHES:
+    for k in PROGRAM_PERMISSIONS + PROGRAM_SWITCHES:
         if prog[k]: c[k] = prog[k] == "1"
     for k in PROGRAM_CHOICES:
         if prog[k]: c[k] = prog[k]
-    for v in prog["env"]: set_value(c, "setenv", v)
+    for k, key in PROGRAM_LISTS.items():
+        for v in prog[k]: set_value(c, key, v)
     if prog["workdir"]: c["workdir"] = prog["workdir"]
     return c
 
@@ -1989,7 +1992,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud|gamemode 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category other|game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env|share|share_ro VALUE | set PROG net|gpu|sound|hidraw|usb|webcam|print|dxvk|vkd3d|mangohud|gamemode 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category other|game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)
@@ -2015,6 +2018,7 @@ def cmd_program(a):
     else: die(usage)
     if err: die(err)
     save_conf(name, cfg)
+    if verb == "set" and rest[1] in ("share", "share_ro") and not rest[2].startswith("-") and not os.path.isdir(os.path.expanduser(rest[2])): warn(f"{rest[2]} does not exist (yet); bubblewrap fails while a shared folder is missing")
     if verb == "set" and rest[1] == "category" and os.path.exists(menu_path(name, rest[0])): cmd_menu([name, rest[0]])
 
 
@@ -2477,6 +2481,7 @@ def program_tags(p):
     """Short text for a saved program's own DXVK, VKD3D and MangoHud choices, e.g. 'MangoHud on'."""
     names = {k: title for k, title, _s in GUI_RUN_SWITCHES}
     tags = [f"{names[k]} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_SWITCHES if p[k]]
+    tags += [f"{k} {'on' if p[k] == '1' else 'off'}" for k in PROGRAM_PERMISSIONS if p[k]]
     return ", ".join(tags + [f"{k} {p[k]}" for k in PROGRAM_CHOICES if p[k]])
 
 
@@ -3095,6 +3100,10 @@ def gui_load():
             for key, title, sub in (x for x in GUI_RUN_SWITCHES if x[0] in PROGRAM_SWITCHES):
                 row = Adw.ComboRow(title=title, subtitle=sub, model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
                 row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); g.add(row)
+            perms = Adw.ExpanderRow(title="Sandbox permissions", subtitle="Same as prefix follows the prefix's setting"); g.add(perms)
+            for key, title in (("net", "Network"), ("gpu", "GPU"), ("sound", "Sound"), ("hidraw", "Raw controllers"), ("usb", "USB devices"), ("webcam", "Webcams"), ("print", "Printing")):
+                row = Adw.ComboRow(title=title, subtitle=SETTINGS_HELP[key].partition(": ")[2], model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
+                row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); perms.add_row(row)
             for key, title, vals in (("display", "Display", GUI_DISPLAYS), ("sync", "Synchronization", SYNC_MODES), ("winver", "Windows version", WINVERS)):
                 row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"Same as prefix ({cfg[key] or 'default'})", *vals]), selected=vals.index(p[key]) + 1 if p[key] in vals else 0)
                 row.connect("notify::selected", lambda r, _p, key=key, vals=vals: self.set_program_field(name, key, "" if r.get_selected() == 0 else vals[r.get_selected() - 1])); g.add(row)
@@ -3464,7 +3473,7 @@ def cmd_gui(a):
 USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settings, a private home, a Wine prefix
 winecask run [options] NAME EXE                  play: controllers on, network as the prefix's net setting says
 winecask launch [options] NAME PROGRAM [ARGS]    run a program saved with 'program' (ARGS replace the saved ones)
-winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud|gamemode 0|1|default | remove PROG   saved programs of a prefix
+winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env|share|share_ro VALUE | set PROG net|gpu|sound|hidraw|usb|webcam|print|dxvk|vkd3d|mangohud|gamemode 0|1|default | remove PROG   saved programs of a prefix
 winecask dir [--yes] NAME list | recover | clear [FOLDER]   what programs saved in their own folders (--dir): copy it into the real folder, or discard it
 winecask fonts NAME [FILE|FAMILY...]             copy font files (or host families like DejaVu) into the prefix; no argument lists them
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables

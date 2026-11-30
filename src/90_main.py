@@ -4,7 +4,7 @@
 USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settings, a private home, a Wine prefix
 winecask run [options] NAME EXE                  play: controllers on, network as the prefix's net setting says
 winecask launch [options] NAME PROGRAM [ARGS]    run a program saved with 'program' (ARGS replace the saved ones)
-winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud|gamemode 0|1|default | remove PROG   saved programs of a prefix
+winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env|share|share_ro VALUE | set PROG net|gpu|sound|hidraw|usb|webcam|print|dxvk|vkd3d|mangohud|gamemode 0|1|default | remove PROG   saved programs of a prefix
 winecask dir [--yes] NAME list | recover | clear [FOLDER]   what programs saved in their own folders (--dir): copy it into the real folder, or discard it
 winecask fonts NAME [FILE|FAMILY...]             copy font files (or host families like DejaVu) into the prefix; no argument lists them
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables

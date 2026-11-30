@@ -92,7 +92,7 @@ def render_conf(name, cfg):
     out += [f"{k}={v}" for k in LISTS for v in cfg[k]]
     for n, p in cfg["programs"].items():
         out += [f"program.{n}.{k}={p[k]}" for k in PROGRAM_TEXTS if p[k]]
-        out += [f"program.{n}.env={v}" for v in p["env"]]
+        out += [f"program.{n}.{k}={v}" for k in PROGRAM_LISTS for v in p[k]]
     return "\n".join(out) + "\n"
 
 
@@ -146,16 +146,16 @@ def set_value(cfg, key, value):
 
 
 def set_program(cfg, prog, field, value):
-    """Change one field of a saved program (made when new); an env value starting with '-' removes that variable. Returns an error text or None."""
+    """Change one field of a saved program (made when new); a list value (env, share, share_ro) starting with '-' removes it. Returns an error text or None."""
     if not name_ok(prog): return f"'{prog}' is not a usable program name"
-    if field != "env" and field not in PROGRAM_TEXTS: return f"unknown program field '{field}'; known: {', '.join(list(PROGRAM_TEXTS) + ['env'])}"
-    p = copy.deepcopy(cfg["programs"].get(prog) or {**{k: "" for k in PROGRAM_TEXTS}, "env": []})
-    if (field in PROGRAM_SWITCHES or field in PROGRAM_CHOICES or field == "category") and value == "default": value = ""
-    if field == "env":
-        tmp = {"setenv": p["env"]}
-        e = set_value(tmp, "setenv", value)
+    if field not in PROGRAM_LISTS and field not in PROGRAM_TEXTS: return f"unknown program field '{field}'; known: {', '.join(list(PROGRAM_TEXTS) + list(PROGRAM_LISTS))}"
+    p = copy.deepcopy(cfg["programs"].get(prog) or {**{k: "" for k in PROGRAM_TEXTS}, **{k: [] for k in PROGRAM_LISTS}})
+    if (field in PROGRAM_SWITCHES or field in PROGRAM_PERMISSIONS or field in PROGRAM_CHOICES or field == "category") and value == "default": value = ""
+    if field in PROGRAM_LISTS:
+        tmp = {PROGRAM_LISTS[field]: p[field]}
+        e = set_value(tmp, PROGRAM_LISTS[field], value)
         if e: return e
-        p["env"] = tmp["setenv"]
+        p[field] = tmp[PROGRAM_LISTS[field]]
     else:
         if not re.fullmatch(PROGRAM_TEXTS[field], value): return f"'{value}' is not valid for {field}"
         if field == "args":
@@ -171,20 +171,21 @@ def program_lines(cfg):
     for n, p in cfg["programs"].items():
         out.append(f"{n:<16} {p['exe']} {p['args']}".rstrip())
         if p["workdir"]: out.append(f"{'':<16} workdir {p['workdir']}")
-        out += [f"{'':<16} {k} {p[k]}" for k in (*PROGRAM_SWITCHES, *PROGRAM_CHOICES, "category") if p[k]]
+        out += [f"{'':<16} {k} {p[k]}" for k in (*PROGRAM_PERMISSIONS, *PROGRAM_SWITCHES, *PROGRAM_CHOICES, "category") if p[k]]
         if p["dir"] == "1": out.append(f"{'':<16} dir 1 (starts in its folder; saves there go to this prefix, the original is never changed)")
-        out += [f"{'':<16} env {v}" for v in p["env"]]
+        out += [f"{'':<16} {k} {v}" for k in PROGRAM_LISTS for v in p[k]]
     return out
 
 
 def program_cfg(cfg, prog):
-    """The prefix settings as this saved program runs: its variables on top of the prefix's, its workdir, display, sync, Windows version, WINEDEBUG and DXVK, VKD3D and MangoHud choices instead."""
+    """The prefix settings as this saved program runs: its variables and shared folders added to the prefix's, its workdir, sandbox permissions, display, sync, Windows version, WINEDEBUG and DXVK, VKD3D and MangoHud choices instead."""
     c = copy.deepcopy(cfg)
-    for k in PROGRAM_SWITCHES:
+    for k in PROGRAM_PERMISSIONS + PROGRAM_SWITCHES:
         if prog[k]: c[k] = prog[k] == "1"
     for k in PROGRAM_CHOICES:
         if prog[k]: c[k] = prog[k]
-    for v in prog["env"]: set_value(c, "setenv", v)
+    for k, key in PROGRAM_LISTS.items():
+        for v in prog[k]: set_value(c, key, v)
     if prog["workdir"]: c["workdir"] = prog["workdir"]
     return c
 

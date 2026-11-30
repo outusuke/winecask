@@ -647,7 +647,7 @@ def cmd_env(a):
 
 
 def cmd_program(a):
-    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env VALUE | set PROG dxvk|vkd3d|mangohud|gamemode 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category other|game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
+    usage = "usage: winecask program NAME list | add PROG EXE [ARGS...] | set PROG args|workdir|dir|env|share|share_ro VALUE | set PROG net|gpu|sound|hidraw|usb|webcam|print|dxvk|vkd3d|mangohud|gamemode 0|1|default | set PROG display|sync|winver|winedebug VALUE|default | set PROG category other|game|utility|office|graphics|audiovideo|development|network|education|system|default | remove PROG | import KEY"
     if len(a) < 2: die(usage)
     name = check_name(a[0]); verb, rest = a[1], a[2:]
     cfg = load_conf(name)
@@ -673,6 +673,7 @@ def cmd_program(a):
     else: die(usage)
     if err: die(err)
     save_conf(name, cfg)
+    if verb == "set" and rest[1] in ("share", "share_ro") and not rest[2].startswith("-") and not os.path.isdir(os.path.expanduser(rest[2])): warn(f"{rest[2]} does not exist (yet); bubblewrap fails while a shared folder is missing")
     if verb == "set" and rest[1] == "category" and os.path.exists(menu_path(name, rest[0])): cmd_menu([name, rest[0]])
 
 

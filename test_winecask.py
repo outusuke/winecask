@@ -118,7 +118,7 @@ class Conf(unittest.TestCase):
         c = S.default_conf(); c["mangohud"] = True; S.set_program(c, "p", "exe", "x.exe"); S.set_program(c, "p", "mangohud", "0"); S.set_program(c, "p", "dxvk", "1")
         d = S.program_cfg(c, c["programs"]["p"]); self.assertEqual((d["mangohud"], d["dxvk"], d["vkd3d"], c["mangohud"], c["dxvk"]), (False, True, False, True, False))
         self.assertIn("program.p.mangohud=0", S.render_conf("n", c)); self.assertEqual(S.program_tags(c["programs"]["p"]), "DXVK on, MangoHud off")
-        S.set_program(c, "p", "mangohud", "default"); self.assertEqual(c["programs"]["p"]["mangohud"], ""); self.assertIsNotNone(S.set_program(c, "p", "mangohud", "2")); self.assertIsNotNone(S.set_program(c, "p", "net", "1"))
+        S.set_program(c, "p", "mangohud", "default"); self.assertEqual(c["programs"]["p"]["mangohud"], ""); self.assertIsNotNone(S.set_program(c, "p", "mangohud", "2")); self.assertIsNotNone(S.set_program(c, "p", "allow_syscall", "io_uring"))
 
     def test_gamemode_setting_overrides_and_program_switch(self):
         c = S.default_conf(); self.assertFalse(c["gamemode"]); self.assertIsNone(S.set_value(c, "gamemode", "1")); self.assertIn("gamemode=1", S.render_conf("n", c))
@@ -921,10 +921,35 @@ class Commands(unittest.TestCase):
                      (S.cmd_program, ["pg", "add", "bad name", "x.exe"]), (S.cmd_program, ["pg", "add", "g"]), (S.cmd_program, ["pg"]), (S.cmd_launch, ["pg"])):
             self.assertEqual(quiet(*call)[0], 1, call)
 
-    def test_programs_cannot_widen_the_sandbox(self):
+    def test_programs_cannot_unblock_system_calls(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pw"]); quiet(S.cmd_program, ["pw", "add", "g", "C:\\g.exe"])
-        for field in ("net", "share", "usb", "hidraw", "allow_syscall"): self.assertEqual(quiet(S.cmd_program, ["pw", "set", "g", field, "1"])[0], 1, field)
+        for field, v in (("allow_syscall", "io_uring"), ("net", "2"), ("usb", "yes")): self.assertEqual(quiet(S.cmd_program, ["pw", "set", "g", field, v])[0], 1, field)
+        for bad in ("/", S.HOME): self.assertEqual(quiet(S.cmd_program, ["pw", "set", "g", "share", bad])[0], 1, bad)
         self.assertNotIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pw", "g"])[1])
+
+    def test_program_permissions_override_the_prefix(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pm"]); quiet(S.cmd_program, ["pm", "add", "g", "C:\\g.exe"])
+        self.assertNotIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pm", "g"])[1])
+        quiet(S.cmd_program, ["pm", "set", "g", "net", "1"]); quiet(S.cmd_program, ["pm", "set", "g", "sound", "0"])
+        out = quiet(S.cmd_launch, ["--dry-run", "pm", "g"])[1]; self.assertIn("--share-net", out); self.assertIn("net 1", quiet(S.cmd_program, ["pm", "list"])[1])
+        quiet(S.cmd_program, ["pm", "add", "o", "C:\\o.exe"]); self.assertNotIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pm", "o"])[1])
+        quiet(S.cmd_set, ["pm", "net", "1"]); quiet(S.cmd_program, ["pm", "set", "g", "net", "0"])
+        self.assertNotIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pm", "g"])[1]); self.assertIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pm", "o"])[1])
+        quiet(S.cmd_program, ["pm", "set", "g", "net", "default"]); self.assertIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pm", "g"])[1])
+        c = S.load_conf("pm"); self.assertEqual(S.program_cfg(c, c["programs"]["g"])["sound"], False); self.assertTrue(c["sound"])
+
+    def test_saved_program_shares_folders_only_for_itself(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ps"]); quiet(S.cmd_program, ["ps", "add", "g", "C:\\g.exe"]); quiet(S.cmd_program, ["ps", "add", "other", "C:\\o.exe"])
+        d1, d2 = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
+        self.assertEqual(quiet(S.cmd_program, ["ps", "set", "g", "share", d1])[0], 0); self.assertEqual(quiet(S.cmd_program, ["ps", "set", "g", "share_ro", d2])[0], 0)
+        self.assertEqual(S.load_conf("ps")["programs"]["g"]["share"], [d1])
+        out = quiet(S.cmd_launch, ["--dry-run", "ps", "g"])[1]; self.assertIn(f"--bind {d1} {d1}", out); self.assertIn(f"--ro-bind {d2} {d2}", out)
+        out = quiet(S.cmd_launch, ["--dry-run", "ps", "other"])[1]; self.assertNotIn(d1, out); self.assertNotIn(d2, out)
+        self.assertIn(f"share {d1}", quiet(S.cmd_program, ["ps", "list"])[1]); self.assertIn(f"share_ro {d2}", quiet(S.cmd_show, ["ps"])[1])
+        self.assertIn("does not exist", quiet(S.cmd_program, ["ps", "set", "g", "share", f"{d1}/nowhere"])[2])
+        quiet(S.cmd_program, ["ps", "set", "g", "share", f"-{d1}/nowhere"]); quiet(S.cmd_program, ["ps", "set", "g", "share", f"-{d1}"])
+        self.assertEqual(S.load_conf("ps")["programs"]["g"]["share"], []); self.assertNotIn(f"--bind {d1} {d1}", quiet(S.cmd_launch, ["--dry-run", "ps", "g"])[1])
+        self.assertEqual(quiet(S.cmd_program, ["ps", "set", "g", "share", f"-{d1}"])[0], 1)
 
     def test_saved_program_can_ask_for_its_folder_and_show_says_so(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pd"]); d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/g.exe"; open(exe, "w").close()
