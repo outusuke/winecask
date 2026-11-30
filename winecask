@@ -708,10 +708,12 @@ def diagnose_report(text, pm=None):
     for m in MISSING_DLL_RE.finditer(text):
         n = m.group(1).lower()
         verb = next((v for p, v in DLL_VERBS if n.startswith(p)), None)
-        out.append(f"missing Windows DLL {m.group(1)}" + (f" (needed by {m.group(2).strip('L"')})" if m.group(2) else "") + (f": winecask tricks NAME {verb}" if verb else ""))
+        who = m.group(2) and m.group(2).strip('L"')
+        out.append(f"missing Windows DLL {m.group(1)}" + (f" (needed by {who})" if m.group(2) else "") + (f": winecask tricks NAME {verb}" if verb else ""))
     libs = dedupe(MISSING_SO_RE.findall(text) + FAILED_LIB_RE.findall(text))
     for m in NO_DRIVER_RE.finditer(text):
-        out.append(f"no audio driver started (tried {m.group(1).strip('L"')}): Wine could not load its audio libraries; check " + ", ".join(AUDIO_LIBS))
+        tried = m.group(1).strip('L"')
+        out.append(f"no audio driver started (tried {tried}): Wine could not load its audio libraries; check " + ", ".join(AUDIO_LIBS))
         libs += [l for l in AUDIO_LIBS if l not in libs]
     for lib in dedupe(libs): out.append(f"missing system library {lib}: {lib_install_hint(lib, pm)}")
     addrs = [int(a, 16) for a in CRASH_ADDR_RE.findall(text)]
@@ -843,7 +845,7 @@ def loaded_report(text, pm=None):
     names = {os.path.basename(p) for p in inits}
     by_bits = {}
     for path in dedupe(p for p in inits if p.startswith(SYSTEM_DIRS) and os.path.basename(p).startswith(ESSENTIAL_LIBS)): by_bits.setdefault(elf_bits(path), []).append(os.path.basename(path))
-    rows = [f"system libraries games need that it loaded" + (f" ({b}-bit)" if b else "") + ": " + ", ".join(sorted(set(ls))) for b, ls in sorted(by_bits.items(), key=lambda kv: kv[0] or 0)]
+    rows = ["system libraries games need that it loaded" + (f" ({b}-bit)" if b else "") + ": " + ", ".join(sorted(set(ls))) for b, ls in sorted(by_bits.items(), key=lambda kv: kv[0] or 0)]
     for n in dedupe(LD_FIND_RE.findall(text)):
         if ".so" in n and not n.startswith(LOADER_PREFIXES) and not any(b == n or b.startswith(n + ".") for b in names): rows.append(f"it looked for {n} and did not find it: {lib_install_hint(n, pm)}")
     return rows

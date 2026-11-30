@@ -107,7 +107,7 @@ def loaded_report(text, pm=None):
     names = {os.path.basename(p) for p in inits}
     by_bits = {}
     for path in dedupe(p for p in inits if p.startswith(SYSTEM_DIRS) and os.path.basename(p).startswith(ESSENTIAL_LIBS)): by_bits.setdefault(elf_bits(path), []).append(os.path.basename(path))
-    rows = [f"system libraries games need that it loaded" + (f" ({b}-bit)" if b else "") + ": " + ", ".join(sorted(set(ls))) for b, ls in sorted(by_bits.items(), key=lambda kv: kv[0] or 0)]
+    rows = ["system libraries games need that it loaded" + (f" ({b}-bit)" if b else "") + ": " + ", ".join(sorted(set(ls))) for b, ls in sorted(by_bits.items(), key=lambda kv: kv[0] or 0)]
     for n in dedupe(LD_FIND_RE.findall(text)):
         if ".so" in n and not n.startswith(LOADER_PREFIXES) and not any(b == n or b.startswith(n + ".") for b in names): rows.append(f"it looked for {n} and did not find it: {lib_install_hint(n, pm)}")
     return rows

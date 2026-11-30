@@ -46,10 +46,12 @@ def diagnose_report(text, pm=None):
     for m in MISSING_DLL_RE.finditer(text):
         n = m.group(1).lower()
         verb = next((v for p, v in DLL_VERBS if n.startswith(p)), None)
-        out.append(f"missing Windows DLL {m.group(1)}" + (f" (needed by {m.group(2).strip('L"')})" if m.group(2) else "") + (f": winecask tricks NAME {verb}" if verb else ""))
+        who = m.group(2) and m.group(2).strip('L"')
+        out.append(f"missing Windows DLL {m.group(1)}" + (f" (needed by {who})" if m.group(2) else "") + (f": winecask tricks NAME {verb}" if verb else ""))
     libs = dedupe(MISSING_SO_RE.findall(text) + FAILED_LIB_RE.findall(text))
     for m in NO_DRIVER_RE.finditer(text):
-        out.append(f"no audio driver started (tried {m.group(1).strip('L"')}): Wine could not load its audio libraries; check " + ", ".join(AUDIO_LIBS))
+        tried = m.group(1).strip('L"')
+        out.append(f"no audio driver started (tried {tried}): Wine could not load its audio libraries; check " + ", ".join(AUDIO_LIBS))
         libs += [l for l in AUDIO_LIBS if l not in libs]
     for lib in dedupe(libs): out.append(f"missing system library {lib}: {lib_install_hint(lib, pm)}")
     addrs = [int(a, 16) for a in CRASH_ADDR_RE.findall(text)]
