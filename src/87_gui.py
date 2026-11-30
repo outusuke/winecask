@@ -575,9 +575,18 @@ def gui_load():
             self.env_rows = []
             for v in cfg["setenv"]:
                 k, _, val = v.partition("=")
-                r = Adw.ActionRow(title=k, subtitle=val, use_markup=False); r.add_suffix(self.trash(lambda k=k: self.on_env_del(k)))
+                r = Adw.EntryRow(title="NAME=value", text=v, show_apply_button=True); r.connect("apply", self.on_env_edit, k); r.add_suffix(self.trash(lambda k=k: self.on_env_del(k)))
                 self.env_group.add_row(r); self.env_rows.append(r)
             self.env_group.add_row(self.env_add)
+
+        def on_env_edit(self, row, key):
+            if not self.cur: return
+            cfg = load_conf(self.cur); new = row.get_text().strip()
+            e = set_value(cfg, "setenv", new)
+            # renamed: the old name has to go, or both would stay
+            if not e and new.partition("=")[0] != key: e = set_value(cfg, "setenv", "-" + key)
+            if e: self.toast(e); return
+            save_conf(self.cur, cfg); self.fill_env(cfg)
 
         def on_env_add(self, row):
             if not self.cur: return
