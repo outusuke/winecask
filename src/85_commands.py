@@ -786,6 +786,10 @@ def cmd_diagnose(a):
     print("\n".join(rows))
 
 
+def need_stopped(name):
+    if any(r["name"] == name for r in find_runs()): die(f"{name} is running; stop it first (winecask stop {name})")
+
+
 def confirm(q, yes):
     if yes: return True
     try: return input(f"{q} [y/N] ").strip().lower() in ("y", "yes")
@@ -795,7 +799,7 @@ def confirm(q, yes):
 def cmd_reset(a):
     o, a = parse_args(a, ("--yes",))
     if len(a) != 1: die("usage: winecask reset [--yes] NAME   (deletes the Wine prefix, everything saved in its private home and in program folders; settings stay)")
-    name = check_name(a[0]); load_conf(name)
+    name = check_name(a[0]); load_conf(name); need_stopped(name)
     if not confirm(f"delete everything in {tilde(private_home(name))} and the saved changes in program folders?", o.get("--yes")): die("not deleted")
     shutil.rmtree(private_home(name), ignore_errors=True)
     shutil.rmtree(overlay_root(name), ignore_errors=True)
@@ -805,7 +809,7 @@ def cmd_reset(a):
 def cmd_remove(a):
     o, a = parse_args(a, ("--yes",))
     if len(a) != 1: die("usage: winecask remove [--yes] NAME   (reset, then forget the prefix and its settings)")
-    name = check_name(a[0]); load_conf(name)
+    name = check_name(a[0]); load_conf(name); need_stopped(name)
     if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name}?", o.get("--yes")): die("not deleted")
     cfg = load_conf(name)
     for prog in cfg["programs"]: drop_menu_entry(name, prog)

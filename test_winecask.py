@@ -1105,6 +1105,17 @@ class Commands(unittest.TestCase):
         quiet(S.cmd_reset, ["--yes", "t4"]); self.assertFalse(os.path.exists(f"{S.private_home('t4')}/save.dat")); self.assertTrue(os.path.exists(S.conf_path("t4")))
         quiet(S.cmd_remove, ["--yes", "t4"]); self.assertFalse(os.path.exists(S.conf_path("t4"))); self.assertFalse(os.path.exists(S.prefix_root("t4")))
 
+    def test_reset_and_remove_wait_for_a_running_prefix(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t5"]); open(f"{S.private_home('t5')}/save.dat", "w").close()
+        real, S.find_runs = S.find_runs, lambda proc="/proc": [{"pid": 7, "name": "t5", "label": "g.exe", "age": 3}]
+        try:
+            for cmd in (S.cmd_reset, S.cmd_remove):
+                code, _, err = quiet(cmd, ["--yes", "t5"]); self.assertEqual(code, 1); self.assertIn("t5 is running", err)
+            self.assertTrue(os.path.exists(f"{S.private_home('t5')}/save.dat")); self.assertTrue(os.path.exists(S.conf_path("t5")))
+            S.find_runs = lambda proc="/proc": [{"pid": 7, "name": "other", "label": "g.exe", "age": 3}]
+            self.assertEqual(quiet(S.cmd_remove, ["--yes", "t5"])[0], 0)
+        finally: S.find_runs = real
+
     def test_missing_libraries_are_read_from_the_wine_files(self):
         def elf(bits, needed, extra=b""):
             strs = b"\0" + b"".join(n.encode() + b"\0" for n in needed); offs, o = [], 1
