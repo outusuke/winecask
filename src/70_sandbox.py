@@ -119,9 +119,13 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     if dirs and not ov: notes.append("this bubblewrap has no --overlay (needs 0.11 or newer): the program's folder is read-only, so saves next to the exe will fail")
     for d in ov: a += ["--overlay-src", d, "--overlay", f"{overlay_dir(name, d)}/upper", f"{overlay_dir(name, d)}/work", d]
     inside = lambda f: any(f == d or f.startswith(d.rstrip("/") + "/") for d in ov)
-    ro = ([runner_share] if runner_share else []) + list(cfg["share_ro"]) + [f for f in files if not inside(f)] + [d for d in dirs if d not in ov]
+    present = [r for r in dedupe(cfg["share_ro"] + cfg["share"]) if os.path.exists(r)]
+    for r in dedupe(cfg["share_ro"] + cfg["share"]):
+        if r not in present: notes.append(f"shared folder {r} is missing (drive not mounted?); starting without it")
+    ro = ([runner_share] if runner_share else []) + [r for r in cfg["share_ro"] if r in present] + [f for f in files if not inside(f)] + [d for d in dirs if d not in ov]
     for r in dedupe(ro): a += ["--ro-bind", r, r]
-    for r in cfg["share"]: a += ["--bind", r, r]
+    for r in cfg["share"]:
+        if r in present: a += ["--bind", r, r]
     hud = bool(cfg["mangohud"]) and profile == "run"
     if hud and host.get("mangohud_conf"): a += ["--ro-bind", host["mangohud_conf"], f"{rt}/MangoHud.conf"]
     gm = gamemode_on(cfg, profile, host)

@@ -290,11 +290,12 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(a[-2:], ["/w/bin/wine", "x.exe"])
 
     def test_dir_is_an_overlay_when_supported(self):
-        a, notes = self.p(host=fake_host(overlay=True), files=["/d/g.exe"], dirs=["/d"], cfg={"share_ro": ["/data"]})
+        data = f"{TMP}/data"; os.makedirs(data, exist_ok=True)
+        a, notes = self.p(host=fake_host(overlay=True), files=["/d/g.exe"], dirs=["/d"], cfg={"share_ro": [data]})
         base = S.overlay_dir("g", "/d")
         self.assertTrue(has(a, "--overlay-src", "/d", "--overlay", f"{base}/upper", f"{base}/work", "/d"))
-        self.assertNotIn("/d/g.exe", a); self.assertFalse(has(a, "--ro-bind", "/d", "/d")); self.assertTrue(has(a, "--ro-bind", "/data", "/data"))
-        self.assertLess(a.index("--overlay"), a.index("/data")); self.assertEqual(notes, [])
+        self.assertNotIn("/d/g.exe", a); self.assertFalse(has(a, "--ro-bind", "/d", "/d")); self.assertTrue(has(a, "--ro-bind", data, data))
+        self.assertLess(a.index("--overlay"), a.index(data)); self.assertEqual(notes, [])
         self.assertTrue(base.startswith(f"{S.prefix_root('g')}/overlay/") and not base.startswith(S.private_home("g")))
         self.assertNotEqual(S.overlay_dir("g", "/d"), S.overlay_dir("g", "/e"))
 
@@ -433,10 +434,16 @@ class Sandbox(unittest.TestCase):
             r = go("exit 7", wait); self.assertEqual(r.returncode, 1); self.assertIn("pre-launch", r.stderr); self.assertFalse(os.path.exists(f"{d}/log"))
 
     def test_shares(self):
-        a, _ = self.p(cfg={"share": ["/games"], "share_ro": ["/data"]}, runner_share=f"{TMP}/r", files=["/d/setup.exe"], dirs=["/d"])
-        for src, mode in (("/games", "--bind"), ("/data", "--ro-bind"), (f"{TMP}/r", "--ro-bind"), ("/d/setup.exe", "--ro-bind"), ("/d", "--ro-bind")): self.assertTrue(has(a, mode, src, src), src)
+        games, data = f"{TMP}/games", f"{TMP}/data"; os.makedirs(games, exist_ok=True); os.makedirs(data, exist_ok=True)
+        a, _ = self.p(cfg={"share": [games], "share_ro": [data]}, runner_share=f"{TMP}/r", files=["/d/setup.exe"], dirs=["/d"])
+        for src, mode in ((games, "--bind"), (data, "--ro-bind"), (f"{TMP}/r", "--ro-bind"), ("/d/setup.exe", "--ro-bind"), ("/d", "--ro-bind")): self.assertTrue(has(a, mode, src, src), src)
         self.assertTrue(has(a, "--setenv", "PATH", f"{TMP}/r/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"))
-        self.assertGreater(a.index("/games"), a.index(S.private_home("g")))      # shares land on top of the empty home
+        self.assertGreater(a.index(games), a.index(S.private_home("g")))      # shares land on top of the empty home
+
+    def test_missing_shared_folder_is_skipped_with_a_note(self):
+        a, notes = self.p(cfg={"share": [f"{TMP}/unmounted"], "share_ro": [f"{TMP}/unmounted-ro"]})
+        self.assertNotIn(f"{TMP}/unmounted", a); self.assertNotIn(f"{TMP}/unmounted-ro", a)
+        self.assertEqual(len(notes), 2); self.assertIn("missing", notes[0])
 
     def test_wait_wrapper(self):
         a, _ = self.p(); i = a.index("--"); self.assertEqual(a[i + 1:i + 5], ["/bin/sh", "-c", S.WRAP, "winecask"])
@@ -635,9 +642,9 @@ class Commands(unittest.TestCase):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t2"])
         self.assertTrue(os.path.exists(S.conf_path("t2"))); self.assertTrue(os.path.isfile(f"{S.prefix_root('t2')}/machine-id"))
         self.assertEqual(quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t2"])[0], 1)
-        quiet(S.cmd_set, ["t2", "net", "1"]); quiet(S.cmd_set, ["t2", "share", "/games"])
+        quiet(S.cmd_set, ["t2", "net", "1"]); os.makedirs(f"{TMP}/games", exist_ok=True); quiet(S.cmd_set, ["t2", "share", f"{TMP}/games"])
         code, out, _ = quiet(S.cmd_show, ["t2"])
-        self.assertIn("--bind /games /games", out); self.assertNotIn("--unshare-net", out); self.assertIn("t2", quiet(S.cmd_list, [])[1])
+        self.assertIn(f"--bind {TMP}/games {TMP}/games", out); self.assertNotIn("--unshare-net", out); self.assertIn("t2", quiet(S.cmd_list, [])[1])
 
     def test_run_dry(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t3"])
