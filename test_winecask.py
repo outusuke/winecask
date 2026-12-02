@@ -1138,6 +1138,13 @@ class Commands(unittest.TestCase):
             self.assertFalse(os.path.exists(S.conf_path("c6"))); self.assertFalse(os.path.exists(S.prefix_root("c6")))
         finally: S.find_runs = real
 
+    def test_list_marks_running_prefixes(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "c7"])
+        real, S.find_runs = S.find_runs, lambda proc="/proc": [{"pid": 7, "name": "c7", "label": "g.exe", "age": 3}]
+        try: self.assertRegex(quiet(S.cmd_list, [])[1], r"c7\s+running\s")
+        finally: S.find_runs = real
+        self.assertNotIn("running", quiet(S.cmd_list, [])[1])
+
     def test_missing_libraries_are_read_from_the_wine_files(self):
         def elf(bits, needed, extra=b""):
             strs = b"\0" + b"".join(n.encode() + b"\0" for n in needed); offs, o = [], 1

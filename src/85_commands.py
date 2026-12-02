@@ -779,9 +779,11 @@ def cmd_list(a):
     try: names = sorted(f[:-5] for f in os.listdir(CONF) if f.endswith(".conf"))
     except OSError: names = []
     if not names: print("no prefixes yet: winecask create NAME"); return
+    running = {r["name"] for r in find_runs()}
     for n in names:
         cfg = parse_conf(conf_path(n))
-        print(f"{n:<20} {'prefix ready' if os.path.isdir(private_home(n) + '/.wine') else 'prefix not made yet':<20} runner {cfg['runner'] or '(PATH)'}")
+        state = "running" if n in running else "prefix ready" if os.path.isdir(private_home(n) + "/.wine") else "prefix not made yet"
+        print(f"{n:<20} {state:<20} runner {cfg['runner'] or '(PATH)'}")
 
 
 def cmd_diagnose(a):
