@@ -635,6 +635,25 @@ def workdir_on_host(name, w):
     return private_home(name) + w[len(HOME):] if w == HOME or w.startswith(HOME + "/") else w
 
 
+def cmd_clone(a):
+    if len(a) != 2: die("usage: winecask clone NAME NEW   (copies the settings, saved programs and the Wine prefix under a new name; saved changes of program folders stay behind)")
+    name, new = check_name(a[0]), check_name(a[1])
+    cfg = load_conf(name)
+    if os.path.exists(conf_path(new)) or os.path.exists(prefix_root(new)): die(f"'{new}' exists (winecask show {new})")
+    need_stopped(name)
+    # a socket or pipe in the home would hang or fail the copy
+    plain = lambda src, dst: shutil.copy2(src, dst) if stat.S_ISREG(os.lstat(src).st_mode) else None
+    try:
+        if os.path.isdir(private_home(name)): shutil.copytree(private_home(name), private_home(new), symlinks=True, copy_function=plain)
+        ensure_prefix(new)
+        save_conf(new, cfg)
+    except BaseException:
+        shutil.rmtree(prefix_root(new), ignore_errors=True)
+        if os.path.exists(conf_path(new)): os.unlink(conf_path(new))
+        raise
+    print(f"{new}: copy of {name}, prefix {tilde(private_home(new))}/.wine, settings {tilde(conf_path(new))}")
+
+
 def cmd_env(a):
     if not a or len(a) > 2: die("usage: winecask env NAME [KEY=VALUE | -KEY]   (no argument lists; -KEY removes one)")
     name = check_name(a[0])

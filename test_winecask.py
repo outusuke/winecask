@@ -1116,6 +1116,28 @@ class Commands(unittest.TestCase):
             self.assertEqual(quiet(S.cmd_remove, ["--yes", "t5"])[0], 0)
         finally: S.find_runs = real
 
+    def test_clone_copies_settings_and_prefix_but_not_identity_or_saves(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "c1"]); quiet(S.cmd_set, ["c1", "net", "1"]); quiet(S.cmd_program, ["c1", "add", "g", "C:\\g.exe", "-w"])
+        wine = f"{S.private_home('c1')}/.wine"; os.makedirs(f"{wine}/drive_c", exist_ok=True)
+        open(f"{wine}/user.reg", "w").write("reg"); os.symlink("../drive_c", f"{wine}/c:"); os.mkfifo(f"{S.private_home('c1')}/pipe")
+        S.ensure_overlay("c1", f"{TMP}/gm")
+        code, out, _ = quiet(S.cmd_clone, ["c1", "c2"]); self.assertEqual(code, 0); self.assertIn("c2: copy of c1", out)
+        self.assertEqual(S.load_conf("c2"), S.load_conf("c1"))
+        w2 = f"{S.private_home('c2')}/.wine"; self.assertEqual(open(f"{w2}/user.reg").read(), "reg"); self.assertEqual(os.readlink(f"{w2}/c:"), "../drive_c")
+        self.assertFalse(os.path.exists(f"{S.private_home('c2')}/pipe")); self.assertFalse(os.path.exists(S.overlay_root("c2")))
+        self.assertNotEqual(open(f"{S.prefix_root('c1')}/machine-id").read(), open(f"{S.prefix_root('c2')}/machine-id").read())
+        self.assertTrue(os.path.exists(f"{S.private_home('c1')}/pipe")); self.assertEqual(oct(os.stat(S.private_home("c2")).st_mode & 0o777), "0o700")
+
+    def test_clone_refuses_what_would_clash_or_race(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "c3"]); quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "c4"])
+        for bad in (["c3"], ["c3", "c4"], ["nope", "c5"], ["c3", "../x"], ["c3", "c3"]): self.assertEqual(quiet(S.cmd_clone, bad)[0], 1, bad)
+        self.assertFalse(os.path.exists(S.conf_path("c5")))
+        real, S.find_runs = S.find_runs, lambda proc="/proc": [{"pid": 7, "name": "c3", "label": "g.exe", "age": 3}]
+        try:
+            code, _, err = quiet(S.cmd_clone, ["c3", "c6"]); self.assertEqual(code, 1); self.assertIn("c3 is running", err)
+            self.assertFalse(os.path.exists(S.conf_path("c6"))); self.assertFalse(os.path.exists(S.prefix_root("c6")))
+        finally: S.find_runs = real
+
     def test_missing_libraries_are_read_from_the_wine_files(self):
         def elf(bits, needed, extra=b""):
             strs = b"\0" + b"".join(n.encode() + b"\0" for n in needed); offs, o = [], 1

@@ -1998,6 +1998,25 @@ def workdir_on_host(name, w):
     return private_home(name) + w[len(HOME):] if w == HOME or w.startswith(HOME + "/") else w
 
 
+def cmd_clone(a):
+    if len(a) != 2: die("usage: winecask clone NAME NEW   (copies the settings, saved programs and the Wine prefix under a new name; saved changes of program folders stay behind)")
+    name, new = check_name(a[0]), check_name(a[1])
+    cfg = load_conf(name)
+    if os.path.exists(conf_path(new)) or os.path.exists(prefix_root(new)): die(f"'{new}' exists (winecask show {new})")
+    need_stopped(name)
+    # a socket or pipe in the home would hang or fail the copy
+    plain = lambda src, dst: shutil.copy2(src, dst) if stat.S_ISREG(os.lstat(src).st_mode) else None
+    try:
+        if os.path.isdir(private_home(name)): shutil.copytree(private_home(name), private_home(new), symlinks=True, copy_function=plain)
+        ensure_prefix(new)
+        save_conf(new, cfg)
+    except BaseException:
+        shutil.rmtree(prefix_root(new), ignore_errors=True)
+        if os.path.exists(conf_path(new)): os.unlink(conf_path(new))
+        raise
+    print(f"{new}: copy of {name}, prefix {tilde(private_home(new))}/.wine, settings {tilde(conf_path(new))}")
+
+
 def cmd_env(a):
     if not a or len(a) > 2: die("usage: winecask env NAME [KEY=VALUE | -KEY]   (no argument lists; -KEY removes one)")
     name = check_name(a[0])
@@ -3503,6 +3522,7 @@ winecask run [options] NAME EXE                  play: controllers on, network a
 winecask launch [options] NAME PROGRAM [ARGS]    run a program saved with 'program' (ARGS replace the saved ones)
 winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env|share|share_ro VALUE | set PROG net|gpu|sound|hidraw|usb|webcam|print|dxvk|vkd3d|mangohud|gamemode 0|1|default | remove PROG   saved programs of a prefix
 winecask dir [--yes] NAME list | recover | clear [FOLDER]   what programs saved in their own folders (--dir): copy it into the real folder, or discard it
+winecask clone NAME NEW                          copy a prefix with its settings and saved programs under a new name
 winecask fonts NAME [FILE|FAMILY...]             copy font files (or host families like DejaVu) into the prefix; no argument lists them
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables
 winecask import [--no-init] BOTTLE|FOLDER|FILE.tar.gz [NAME]   make a prefix from a Bottles bottle (name, folder or full backup) or a Wine prefix folder
@@ -3525,7 +3545,7 @@ winecask diagnose [LOGFILE]                       list the DLLs and libraries a 
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "clone": cmd_clone, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
 
 
