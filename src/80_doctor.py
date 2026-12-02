@@ -65,6 +65,19 @@ def winetricks_rows():
     return rows
 
 
+def shared_folder_rows():
+    try: names = sorted(f[:-5] for f in os.listdir(CONF) if f.endswith(".conf"))
+    except OSError: return []
+    rows = []
+    for n in names:
+        cfg = parse_conf(conf_path(n))
+        owners = [(n, cfg[k]) for k in ("share", "share_ro")] + [(f"{n} program {pn}", p[k]) for pn, p in cfg["programs"].items() for k in ("share", "share_ro")]
+        for who, paths in owners:
+            for r in paths:
+                if not os.path.exists(r): rows.append(("WARN", f"{who}: shared folder {r} is missing (drive not mounted?); it is skipped at run time, or remove it: winecask set {n} share -{r}"))
+    return rows
+
+
 def doctor_checks():
     rows = []
     bwrap, ver, dis, ovl = bwrap_features()
@@ -111,6 +124,7 @@ def doctor_checks():
     rows.append(gamemode_row())
     rows.append(fonts_row())
     rows += winetricks_rows()
+    rows += shared_folder_rows()
     if h["hidraw"]: rows.append(("NOTE", f"{len(h['hidraw'])} /dev/hidraw* device(s): pads Wine reads raw need 'winecask set NAME hidraw 1', which also exposes raw keyboards to that prefix"))
     if h["video"]: rows.append(("NOTE", f"{len(h['video'])} /dev/video* device(s): webcams need 'winecask set NAME webcam 1'"))
     if os.geteuid() == 0: rows.append(("FAIL", "running as root: winecask refuses; use a normal user"))

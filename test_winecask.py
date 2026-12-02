@@ -1184,6 +1184,13 @@ class Commands(unittest.TestCase):
         self.assertTrue(all(len(r) == 2 and r[0] in ("OK", "WARN", "NOTE", "FAIL") for r in rows))
 
 
+    def test_doctor_warns_about_missing_shared_folders(self):
+        S.save_conf("dm", {**S.default_conf(), "share": [f"{TMP}/gone"], "share_ro": [TMP]})
+        rows = S.shared_folder_rows()
+        self.assertEqual([r[0] for r in rows if "dm:" in r[1]], ["WARN"]); self.assertIn(f"{TMP}/gone", [r for r in rows if "dm:" in r[1]][0][1])
+        os.unlink(S.conf_path("dm"))
+
+
 def fake_proc(root, procs):
     """A /proc with {pid: (argv, parent pid, state)}; process N started N seconds after boot and the machine has been up 1000 s."""
     os.makedirs(root)
