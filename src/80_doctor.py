@@ -78,6 +78,16 @@ def shared_folder_rows():
     return rows
 
 
+def runner_rows():
+    try: names = sorted(f[:-5] for f in os.listdir(CONF) if f.endswith(".conf"))
+    except OSError: return []
+    rows = []
+    for n in names:
+        r = parse_conf(conf_path(n))["runner"]
+        if r and not resolve_runner(r)[0]: rows.append(("WARN", f"{n}: runner '{r}' is not installed (deleted by hand?); winecask runner list shows what is, then: winecask set {n} runner BUILD"))
+    return rows
+
+
 def doctor_checks():
     rows = []
     bwrap, ver, dis, ovl = bwrap_features()
@@ -125,6 +135,7 @@ def doctor_checks():
     rows.append(fonts_row())
     rows += winetricks_rows()
     rows += shared_folder_rows()
+    rows += runner_rows()
     if h["hidraw"]: rows.append(("NOTE", f"{len(h['hidraw'])} /dev/hidraw* device(s): pads Wine reads raw need 'winecask set NAME hidraw 1', which also exposes raw keyboards to that prefix"))
     if h["video"]: rows.append(("NOTE", f"{len(h['video'])} /dev/video* device(s): webcams need 'winecask set NAME webcam 1'"))
     if os.geteuid() == 0: rows.append(("FAIL", "running as root: winecask refuses; use a normal user"))

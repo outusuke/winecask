@@ -10,7 +10,7 @@ winecask run witcher 'C:\Games\Witcher\witcher.exe'
 winecask gui
 ```
 
-`winecask --help` lists every command. `winecask show NAME` prints a prefix's settings and the exact bubblewrap command.
+`winecask --help` lists every command. `winecask show NAME` prints a prefix's settings and the exact bubblewrap command. `winecask doctor` checks this computer, and warns about a prefix whose Wine build is no longer installed.
 
 ## Sandbox
 

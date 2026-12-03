@@ -1230,6 +1230,16 @@ class Commands(unittest.TestCase):
         self.assertEqual([r[0] for r in rows if "dm:" in r[1]], ["WARN"]); self.assertIn(f"{TMP}/gone", [r for r in rows if "dm:" in r[1]][0][1])
         os.unlink(S.conf_path("dm"))
 
+    def test_doctor_warns_about_a_runner_that_is_gone(self):
+        fake_runner(f"{S.RUNNERS}/dr-here")
+        for n, r in (("dr1", "dr-gone"), ("dr2", "dr-here"), ("dr3", ""), ("dr4", f"{TMP}/no/such/wine")): S.save_conf(n, {**S.default_conf(), "runner": r})
+        try:
+            rows = [r for r in S.runner_rows() if r[1].startswith("dr")]
+            self.assertEqual([(r[0], r[1].split(":")[0]) for r in rows], [("WARN", "dr1"), ("WARN", "dr4")])
+            self.assertIn("winecask set dr1 runner BUILD", rows[0][1]); self.assertIn("'dr-gone'", rows[0][1])
+        finally:
+            for n in ("dr1", "dr2", "dr3", "dr4"): os.unlink(S.conf_path(n))
+
 
 def fake_proc(root, procs):
     """A /proc with {pid: (argv, parent pid, state)}; process N started N seconds after boot and the machine has been up 1000 s."""
