@@ -714,6 +714,52 @@ def cmd_fonts(a):
     if not n: sys.exit(1)
 
 
+def default_for_exe(entry):
+    if not shutil.which("xdg-mime"): return False
+    r = subprocess.run(["xdg-mime", "query", "default", "application/x-ms-dos-executable"], capture_output=True, text=True, check=False)
+    return r.stdout.strip() == entry
+
+
+def move_menu_entries(name, new, cfg):
+    """Re-points the application menu entries (one per saved program, and the .exe opener) at the new name, keeping each program's icon."""
+    script = os.path.realpath(__file__)
+    for prog, p in cfg["programs"].items():
+        old = menu_path(name, prog)
+        if not os.path.exists(old): continue
+        icons = icon_files(name, prog)
+        for f in icons: os.rename(f, os.path.join(os.path.dirname(f), f"winecask-{new}--{prog}.png"))
+        write_atomic(menu_path(new, prog), program_desktop_text(new, prog, script, f"winecask-{new}--{prog}" if icons else "wine", p["category"]))
+        os.unlink(old)
+    old, path = os.path.join(desktop_dir(), f"winecask-{name}.desktop"), os.path.join(desktop_dir(), f"winecask-{new}.desktop")
+    if os.path.exists(old):
+        was_default = default_for_exe(os.path.basename(old))
+        write_atomic(path, desktop_text(new, script)); os.unlink(old)
+        if was_default: subprocess.run(["xdg-mime", "default", os.path.basename(path), *DESKTOP_MIMES.strip(";").split(";")], check=False)
+    if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
+    if shutil.which("gtk-update-icon-cache") and os.path.isdir(icon_dir()): subprocess.run(["gtk-update-icon-cache", "-q", "-t", icon_dir()], check=False)
+
+
+def cmd_rename(a):
+    if len(a) != 2: die("usage: winecask rename NAME NEW   (moves the prefix and its settings to a new name and re-points its menu entries; stop its programs first)")
+    name, new = check_name(a[0]), check_name(a[1])
+    cfg = load_conf(name)
+    if name == new: die("that is already its name")
+    if os.path.exists(conf_path(new)) or os.path.lexists(prefix_root(new)): die(f"'{new}' exists (winecask show {new})")
+    need_stopped(name)
+    moved = os.path.isdir(prefix_root(name))
+    if moved: os.rename(prefix_root(name), prefix_root(new))
+    try:
+        save_conf(new, cfg)
+        os.unlink(conf_path(name))
+    except BaseException:
+        if os.path.exists(conf_path(new)): os.unlink(conf_path(new))
+        if moved: os.rename(prefix_root(new), prefix_root(name))
+        raise
+    try: move_menu_entries(name, new, cfg)
+    except OSError as e: warn(f"the menu entries still name {name}: {e}; winecask menu --remove {name} PROGRAM, then winecask menu {new} PROGRAM")
+    print(f"{name} is now {new}")
+
+
 def cmd_ps(a):
     if len(a) > 1: die("usage: winecask ps [NAME]   (the programs running in winecask sandboxes now)")
     name = check_name(a[0]) if a else None

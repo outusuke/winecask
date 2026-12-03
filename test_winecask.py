@@ -22,6 +22,10 @@ def fake_runner(folder, name="wine"):
     return f"{folder}/bin/{name}"
 
 
+def read(path):
+    with open(path) as f: return f.read()
+
+
 def quiet(fn, *a, **k):
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
@@ -1665,6 +1669,49 @@ class Desktop(unittest.TestCase):
     def tearDown(self):
         if self.old is None: os.environ.pop("XDG_DATA_HOME", None)
         else: os.environ["XDG_DATA_HOME"] = self.old
+
+    def test_rename_moves_prefix_settings_and_menu_entries(self):
+        S.save_conf("rn1", S.default_conf()); S.ensure_prefix("rn1")
+        quiet(S.cmd_program, ["rn1", "add", "g", "C:\\g.exe"]); quiet(S.cmd_program, ["rn1", "add", "h", "C:\\h.exe"]); quiet(S.cmd_program, ["rn1", "set", "g", "category", "game"])
+        with open(f"{S.private_home('rn1')}/keep", "w") as f: f.write("k")
+        mid = read(f"{S.prefix_root('rn1')}/machine-id")
+        quiet(S.cmd_menu, ["rn1", "g"]); quiet(S.cmd_desktop, ["rn1"])
+        icon = f"{S.icon_dir()}/48x48/apps/winecask-rn1--g.png"; os.makedirs(os.path.dirname(icon)); open(icon, "w").close()
+        code, out, _ = quiet(S.cmd_rename, ["rn1", "rn2"]); self.assertEqual((code, out), (0, "rn1 is now rn2\n"))
+        self.assertFalse(os.path.exists(S.conf_path("rn1"))); self.assertFalse(os.path.exists(S.prefix_root("rn1")))
+        self.assertEqual(S.load_conf("rn2")["programs"]["g"]["exe"], "C:\\g.exe"); self.assertEqual(S.load_conf("rn2")["programs"]["g"]["category"], "game")
+        self.assertIn("settings for rn2;", read(S.conf_path("rn2")))
+        self.assertEqual(read(f"{S.private_home('rn2')}/keep"), "k"); self.assertEqual(read(f"{S.prefix_root('rn2')}/machine-id"), mid)
+        self.assertFalse(os.path.exists(S.menu_path("rn1", "g"))); self.assertFalse(os.path.exists(icon)); self.assertTrue(os.path.exists(icon.replace("rn1", "rn2")))
+        text = read(S.menu_path("rn2", "g"))
+        self.assertEqual(self.exec_args(text)[-3:], ["launch", "rn2", "g"]); self.assertIn("Icon=winecask-rn2--g\n", text); self.assertIn("Categories=Game;", text); self.assertIn("rn2 sandbox", text)
+        self.assertFalse(os.path.exists(S.menu_path("rn2", "h")))
+        opener = os.path.join(S.desktop_dir(), "winecask-rn2.desktop")
+        self.assertEqual(self.exec_args(read(opener))[-3:], ["run", "rn2", "%f"]); self.assertFalse(os.path.exists(os.path.join(S.desktop_dir(), "winecask-rn1.desktop")))
+
+    def test_rename_keeps_the_exe_opener_default(self):
+        S.save_conf("rn7", S.default_conf()); S.ensure_prefix("rn7"); quiet(S.cmd_desktop, ["rn7"])
+        log = f"{TMP}/xdg-mime.log"; old = os.environ["PATH"]
+        os.environ["PATH"] = fake_bin(f"{TMP}/xm", **{"xdg-mime": f'[ "$1" = query ] && echo "${{XM_DEFAULT:-other.desktop}}"; echo "$@" >> {log}'}) + ":" + old
+        try:
+            os.environ["XM_DEFAULT"] = "winecask-rn7.desktop"; quiet(S.cmd_rename, ["rn7", "rn8"])
+            self.assertRegex(read(log), r"default winecask-rn8\.desktop application/x-ms-dos-executable application/x-msdownload")
+            os.unlink(log); os.environ["XM_DEFAULT"] = "other.desktop"; quiet(S.cmd_rename, ["rn8", "rn9"])
+            self.assertNotIn("default winecask-rn9", read(log))
+        finally: os.environ["PATH"] = old; os.environ.pop("XM_DEFAULT", None)
+
+    def test_rename_refuses_what_would_clash_or_race_and_undoes_a_failure(self):
+        for n in ("rn3", "rn4"): S.save_conf(n, S.default_conf()); S.ensure_prefix(n)
+        for bad in (["rn3"], ["rn3", "rn3"], ["rn3", "rn4"], ["nope", "rn5"], ["rn3", "../x"]): self.assertEqual(quiet(S.cmd_rename, bad)[0], 1, bad)
+        real, S.find_runs = S.find_runs, lambda proc="/proc": [{"pid": 7, "name": "rn3", "label": "g.exe", "age": 3}]
+        try:
+            code, _, err = quiet(S.cmd_rename, ["rn3", "rn5"]); self.assertEqual(code, 1); self.assertIn("rn3 is running", err)
+        finally: S.find_runs = real
+        real, S.save_conf = S.save_conf, lambda n, c: (_ for _ in ()).throw(OSError("disk full"))
+        try: self.assertRaises(OSError, S.cmd_rename, ["rn3", "rn6"])
+        finally: S.save_conf = real
+        self.assertTrue(os.path.exists(S.conf_path("rn3")) and os.path.isdir(S.prefix_root("rn3"))); self.assertFalse(os.path.exists(S.conf_path("rn6")) or os.path.exists(S.prefix_root("rn6")))
+        self.assertFalse(os.path.exists(S.conf_path("rn5")) or os.path.exists(S.prefix_root("rn5")))
 
     @staticmethod
     def exec_args(text):

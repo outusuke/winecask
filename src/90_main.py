@@ -11,6 +11,7 @@ winecask fonts NAME [FILE|FAMILY...]             copy font files (or host famili
 winecask env NAME [KEY=VALUE | -KEY]             list, add or remove the prefix's environment variables
 winecask import [--no-init] BOTTLE|FOLDER|FILE.tar.gz [NAME]   make a prefix from a Bottles bottle (name, folder or full backup) or a Wine prefix folder
 winecask export NAME [FILE.tar.gz]               write the prefix as a Bottles full backup that Bottles can import
+winecask rename NAME NEW                         give a prefix a new name; its settings, programs and menu entries follow
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
 winecask uninstall NAME [KEY]                      list installed programs, or run the uninstaller of one (no network, no controllers)
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
@@ -30,7 +31,7 @@ winecask doctor                                  check bubblewrap, the kernel, l
 --dry-run (create, run, launch, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
 COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "clone": cmd_clone, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
-                 "list": cmd_list, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
+                 "list": cmd_list, "rename": cmd_rename, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
 
 
 TRICKS_HELP = """
