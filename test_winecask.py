@@ -1142,6 +1142,13 @@ class Commands(unittest.TestCase):
             self.assertFalse(os.path.exists(S.conf_path("c6"))); self.assertFalse(os.path.exists(S.prefix_root("c6")))
         finally: S.find_runs = real
 
+    def test_clone_and_rename_name_a_leftover_folder_that_has_no_settings(self):
+        S.save_conf("lo1", S.default_conf()); S.ensure_prefix("lo1")
+        os.makedirs(S.prefix_root("lo2"))
+        for cmd in (S.cmd_clone, S.cmd_rename):
+            code, _, err = quiet(cmd, ["lo1", "lo2"]); self.assertEqual(code, 1); self.assertIn("is in the way", err)
+        self.assertTrue(os.path.exists(S.conf_path("lo1")) and os.path.isdir(S.prefix_root("lo1")))
+
     def test_list_marks_running_prefixes(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "c7"])
         real, S.find_runs = S.find_runs, lambda proc="/proc": [{"pid": 7, "name": "c7", "label": "g.exe", "age": 3}]

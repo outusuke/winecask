@@ -109,6 +109,11 @@ def write_atomic(path, text, mode=0o644):
         raise
 
 
+def die_if_taken(name):
+    if os.path.exists(conf_path(name)): die(f"'{name}' exists (winecask show {name})")
+    if os.path.lexists(prefix_root(name)): die(f"'{name}' has no settings but {tilde(prefix_root(name))} is in the way; move or delete it")
+
+
 def load_conf(name):
     if not os.path.exists(conf_path(name)): die(f"no prefix '{name}' (winecask create {name}); winecask list shows yours")
     return parse_conf(conf_path(name))

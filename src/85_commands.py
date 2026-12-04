@@ -639,7 +639,7 @@ def cmd_clone(a):
     if len(a) != 2: die("usage: winecask clone NAME NEW   (copies the settings, saved programs and the Wine prefix under a new name; saved changes of program folders stay behind)")
     name, new = check_name(a[0]), check_name(a[1])
     cfg = load_conf(name)
-    if os.path.exists(conf_path(new)) or os.path.exists(prefix_root(new)): die(f"'{new}' exists (winecask show {new})")
+    die_if_taken(new)
     need_stopped(name)
     # a socket or pipe in the home would hang or fail the copy
     plain = lambda src, dst: shutil.copy2(src, dst) if stat.S_ISREG(os.lstat(src).st_mode) else None
@@ -744,7 +744,7 @@ def cmd_rename(a):
     name, new = check_name(a[0]), check_name(a[1])
     cfg = load_conf(name)
     if name == new: die("that is already its name")
-    if os.path.exists(conf_path(new)) or os.path.lexists(prefix_root(new)): die(f"'{new}' exists (winecask show {new})")
+    die_if_taken(new)
     need_stopped(name)
     moved = os.path.isdir(prefix_root(name))
     if moved: os.rename(prefix_root(name), prefix_root(new))
