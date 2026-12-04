@@ -1380,6 +1380,14 @@ Installed_Dependencies:
         self.assertEqual((c["programs"]["Old-Game"]["exe"], c["programs"]["Old-Game"]["args"], c["programs"]["Tool"]["exe"]), ("/games/old/game.exe", "-windowed", "C:\\Tools\\t.exe"))
         self.assertEqual(quiet(S.cmd_import, ["--no-init", self.src, "bt1"])[0], 1)
 
+    def test_dll_overrides_and_installed_programs(self):
+        with open(f"{self.src}/bottle.yml", "a") as fh:
+            fh.write("DLL_Overrides:\n  d3d11: n,b\n  winemenubuilder.exe: d\nPrograms:\n  p1:\n    name: Setup Game\n    path: C:\\Games\\g.exe\n  p2:\n    name: Gone\n    path: C:\\gone.exe\n    removed: true\n")
+        self.assertEqual(quiet(S.cmd_import, ["--no-init", self.src, "bt7"])[0], 0)
+        c = S.load_conf("bt7")
+        self.assertEqual(c["dll_overrides"], "d3d11=n,b;winemenubuilder.exe=d")
+        self.assertEqual(c["programs"]["Setup-Game"]["exe"], "C:\\Games\\g.exe"); self.assertNotIn("Gone", c["programs"])
+
     def test_default_name_and_missing_runner(self):
         with open(f"{self.src}/bottle.yml", "w") as fh: fh.write(self.YML.replace("bt-r", "soda-9"))
         code, _, err = quiet(S.cmd_import, ["--no-init", self.src])

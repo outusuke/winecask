@@ -2512,14 +2512,19 @@ def apply_bottle(cfg, bc, notes):
     runner = str(bc.get("Runner") or "")
     if runner in list_runners(): cfg["runner"] = runner
     elif runner: notes.append(f"the bottle used wine build '{runner}', which is not installed here (winecask runner available); winecask set NAME runner BUILD picks one")
-    progs = bc.get("External_Programs")
-    for p in (progs.values() if isinstance(progs, dict) else ()):
-        if not isinstance(p, dict) or not p.get("path"): continue
-        prog = program_name(str(p.get("name") or os.path.basename(str(p["path"]))))
-        if prog in cfg["programs"]: notes.append(f"program '{prog}' appears twice, the first was kept"); continue
-        e = set_program(cfg, prog, "exe", bottle_exe(str(p["path"]))) or set_program(cfg, prog, "args", str(p.get("arguments") or ""))
-        if e:
-            cfg["programs"].pop(prog, None); notes.append(f"program '{prog}' not copied: {e}")
+    ov = bc.get("DLL_Overrides")
+    if isinstance(ov, dict) and ov:
+        e = set_value(cfg, "dll_overrides", ";".join(f"{k}={v}" for k, v in ov.items()))
+        if e: notes.append(f"DLL overrides not copied: {e}")
+    for section in ("External_Programs", "Programs"):
+        progs = bc.get(section)
+        for p in (progs.values() if isinstance(progs, dict) else ()):
+            if not isinstance(p, dict) or not p.get("path") or p.get("removed"): continue     # Bottles keeps programs hidden from its list with removed: true
+            prog = program_name(str(p.get("name") or os.path.basename(str(p["path"]))))
+            if prog in cfg["programs"]: notes.append(f"program '{prog}' appears twice, the first was kept"); continue
+            e = set_program(cfg, prog, "exe", bottle_exe(str(p["path"]))) or set_program(cfg, prog, "args", str(p.get("arguments") or ""))
+            if e:
+                cfg["programs"].pop(prog, None); notes.append(f"program '{prog}' not copied: {e}")
 
 
 def cmd_import(a):
