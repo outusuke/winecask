@@ -1913,6 +1913,13 @@ class Gui(unittest.TestCase):
         w.job("remove", "--yes", "gui2", then=lambda: (w.refresh(), done.append(1)))
         self.assertTrue(self.spin(lambda: done)); self.assertEqual(self.mine(), ["gui1"]); self.assertNotIn("gui2", [r.get_name() for r in iter_rows(w.plist)])
 
+    def test_5_rename_goes_through_the_real_command(self):
+        w = self.win; S.save_conf("gui3", S.default_conf()); w.refresh()
+        for bad in ("", "gui3", "bad name", "../x", "gui1"): self.assertFalse(w.rename_prefix("gui3", bad), bad)
+        self.assertTrue(w.rename_prefix("gui3", "gui4")); self.assertTrue(self.spin(lambda: "gui4" in self.mine()))
+        self.assertEqual([n for n in self.mine() if n in ("gui3", "gui4")], ["gui4"]); self.assertEqual(w.cur, "gui4")
+        w.job("remove", "--yes", "gui4", then=w.refresh); self.assertTrue(self.spin(lambda: "gui4" not in self.mine()))
+
     def test_6_run_dialog_choices_and_saving(self):
         w = self.win; self.select("gui1")
         self.assertEqual(w.run_flags({"dir": True, "net": True, "env": "A=1 B=2"}), (["--dir", "--net", "--env", "A=1", "--env", "B=2"], None))
