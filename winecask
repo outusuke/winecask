@@ -3099,6 +3099,9 @@ def gui_load():
                 if cmd:
                     b = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"], tooltip_text="Copy the command")
                     b.connect("clicked", lambda _b, c=cmd: (self.get_clipboard().set(c), self.toast("Command copied"))); r.add_suffix(b)
+                if text.startswith("Full log: "):
+                    b = Gtk.Button(label="Open", valign=Gtk.Align.CENTER, css_classes=["flat"])
+                    b.connect("clicked", lambda _b, t=text: self.open_path(os.path.expanduser(t[len("Full log: "):]))); r.add_suffix(b)
                 lst.append(r)
             bad = sum(1 for st, _ in rows if st in ("WARN", "FAIL"))
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
