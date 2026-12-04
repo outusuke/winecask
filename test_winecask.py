@@ -1920,6 +1920,15 @@ class Gui(unittest.TestCase):
         self.assertEqual([n for n in self.mine() if n in ("gui3", "gui4")], ["gui4"]); self.assertEqual(w.cur, "gui4")
         w.job("remove", "--yes", "gui4", then=w.refresh); self.assertTrue(self.spin(lambda: "gui4" not in self.mine()))
 
+    def test_5b_open_prefix_folder(self):
+        w = self.win; self.select("gui1"); opened, told = [], []
+        real = w.open_path, w.toast; w.open_path, w.toast = opened.append, told.append
+        try:
+            w.open_prefix(); self.assertEqual((opened, len(told)), ([], 1))
+            os.makedirs(f"{S.private_home('gui1')}/.wine"); w.open_prefix(); self.assertEqual(opened, [f"{S.private_home('gui1')}/.wine"])
+        finally: w.open_path, w.toast = real
+        shutil.rmtree(f"{S.private_home('gui1')}/.wine")
+
     def test_6_run_dialog_choices_and_saving(self):
         w = self.win; self.select("gui1")
         self.assertEqual(w.run_flags({"dir": True, "net": True, "env": "A=1 B=2"}), (["--dir", "--net", "--env", "A=1", "--env", "B=2"], None))

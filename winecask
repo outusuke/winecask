@@ -2812,7 +2812,9 @@ def gui_load():
 
             self.run_group = self.group(progs, "Running", "Programs running in this prefix now"); self.run_group.set_visible(False)
             g = self.group(progs, "Run")
-            self.info = Adw.ActionRow(title="Prefix"); g.add(self.info)
+            self.info = Adw.ActionRow(title="Prefix", subtitle_selectable=True); g.add(self.info)
+            b = Gtk.Button(label="Open", valign=Gtk.Align.CENTER, tooltip_text="Open the prefix folder in your file manager")
+            b.connect("clicked", lambda _b: self.open_prefix()); self.info.add_suffix(b)
             self.action_row(g, "Rename", "Gives this prefix a new name; its menu entries follow. Stop its programs first", "Rename…", self.rename_dialog)
             self.action_row(g, "Run a program", "Controllers on; options in the next step. You can also drop a file on this window", "Choose…", lambda: self.pick("Run a program", self.run_dialog))
             self.action_row(g, "Install a program", "Offline, and only that file is visible", "Choose…", lambda: self.pick("Choose a setup file", lambda p: self.job("install", self.cur, p)))
@@ -3170,6 +3172,11 @@ def gui_load():
                 try: fl.launch_finish(res)
                 except GLib.Error as e: self.toast(str(e))
             Gtk.FileLauncher.new(Gio.File.new_for_path(d)).launch(self, None, done)
+
+        def open_prefix(self):
+            d = f"{private_home(self.cur)}/.wine" if self.cur else ""
+            if os.path.isdir(d): self.open_path(d)
+            else: self.toast("The prefix is not made yet; run or install something first")
 
         def open_path(self, d):
             def done(fl, res):
