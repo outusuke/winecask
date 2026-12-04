@@ -1081,6 +1081,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(S.module_at([("a", 10), ("b", 20)], 25), ("b", 20)); self.assertIsNone(S.module_at([("a", 10)], 5))
 
     def test_diagnose_command(self):
+        fake_runner(f"{S.RUNNERS}/dg-r"); quiet(S.cmd_create, ["--runner", "dg-r", "--no-init", "dg"])
         f = f"{TMP}/diag.log"; open(f, "w").write("wine: libfoo.so.1: cannot open shared object file\n")
         code, out, _ = quiet(S.cmd_diagnose, [f]); self.assertIn("libfoo.so.1", out)
         open(f, "w").write("all fine\n"); self.assertEqual(quiet(S.cmd_diagnose, [f])[0], 1)
@@ -1090,6 +1091,7 @@ class Commands(unittest.TestCase):
         S.subprocess.run = fake
         try: code, out, _ = quiet(S.cmd_diagnose, ["--run", "dg", "prog"])
         finally: S.subprocess.run = old_run
+        self.assertTrue(open(os.path.expanduser(out.split("log: ")[1].split()[0])).read().startswith("# winecask "))
         self.assertIn("libfoo.so.1", out); self.assertEqual(seen[0][-5:], ["launch", "--debug", "+loaddll,err+all", "dg", "prog"]); self.assertEqual(quiet(S.cmd_diagnose, ["--run", "dg"])[0], 1)
         def ctrl_c(cmd, stdout=None, **k): stdout.write("wine: libfoo.so.1: cannot open shared object file\n"); raise KeyboardInterrupt
         S.subprocess.run = ctrl_c
@@ -1235,7 +1237,7 @@ class Commands(unittest.TestCase):
         f = f"{TMP}/ld.log"; open(f, "w").write(log)
         self.assertIn("libXrandr.so.2", quiet(S.cmd_diagnose, ["--loaded", f])[1]); open(f, "w").write("fixme:x\nwine: libfoo.so.1: cannot open shared object file\n")
         self.assertIn("no LD_DEBUG=libs lines", quiet(S.cmd_diagnose, ["--loaded", f])[1])
-        seen = []; old = S.subprocess.run
+        fake_runner(f"{S.RUNNERS}/dg-r"); quiet(S.cmd_create, ["--runner", "dg-r", "--no-init", "dg"]); seen = []; old = S.subprocess.run
         S.subprocess.run = lambda cmd, stdout=None, **k: (seen.append(cmd), stdout.write("  1:\tcalling init: /usr/lib/libX11.so.6\n"))
         try: quiet(S.cmd_diagnose, ["--run", "--loaded", "dg", "prog"])
         finally: S.subprocess.run = old

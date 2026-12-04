@@ -36,6 +36,19 @@ def module_at(mods, addr):
     return (max(below)[1], max(below)[0]) if below else None
 
 
+def diagnose_header(name):
+    """Lines for the top of a troubleshoot log, so the log alone says which Wine, host and settings it came from."""
+    cfg = load_conf(name); wine = resolve_runner(cfg["runner"])[0]
+    try: ver = subprocess.Popen([wine, "--version"], stdout=subprocess.PIPE, text=True).communicate()[0].strip() if wine else ""
+    except OSError: ver = ""
+    on = lambda k: "on" if cfg[k] else "off"
+    return [f"# winecask {VERSION}, prefix {name}",
+            f"# wine: {ver or 'unknown'} ({tilde(wine) if wine else 'not found'}), 32-bit: {(wine_32bit_mode(wine) if wine else None) or 'none'}",
+            f"# host: {os.uname().sysname} {os.uname().release} {os.uname().machine}",
+            f"# display {cfg['display'] or 'default'}, sync {cfg['sync'] or 'default'}, windows {cfg['winver'] or 'default'}, DXVK {on('dxvk')}, VKD3D {on('vkd3d')}, MangoHud {on('mangohud')}, GameMode {on('gamemode')}",
+            "# ---"]
+
+
 def diagnose_report(text, pm=None):
     """Lines saying what in a Wine log failed and what to install; [] when nothing is recognised."""
     out, mods, natives = [], [], []
