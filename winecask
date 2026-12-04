@@ -724,6 +724,57 @@ def module_at(mods, addr):
     return (max(below)[1], max(below)[0]) if below else None
 
 
+def dll_row(dll, who=""):
+    verb = next((v for p, v in DLL_VERBS if dll.lower().startswith(p)), None)
+    return f"missing Windows DLL {dll}" + (f" (needed by {who})" if who else "") + (f": winecask tricks NAME {verb}" if verb else "")
+
+
+def pe_imports(data):
+    """The DLL names a Windows program lists in its import table; [] for anything that is not a readable PE file."""
+    try:
+        if data[:2] != b"MZ": return []
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[pe:pe + 4] != b"PE\0\0": return []
+        nsec, size_opt = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+        opt = pe + 24; magic = struct.unpack_from("<H", data, opt)[0]
+        if magic not in (0x10B, 0x20B): return []
+        rva = struct.unpack_from("<I", data, opt + (112 if magic == 0x20B else 96) + 8)[0]
+        secs = [struct.unpack_from("<4I", data, opt + size_opt + 40 * i + 8) for i in range(nsec)]
+        def off(r): return next(raw + r - va for vsize, va, rsize, raw in secs if va <= r < va + max(vsize, rsize))
+        names, p = [], off(rva) if rva else None
+        while p is not None:
+            name = struct.unpack_from("<I", data, p + 12)[0]
+            if not name: break
+            q = off(name); names.append(data[q:data.index(b"\0", q)].decode("ascii", "replace")); p += 20
+        return names
+    except (struct.error, StopIteration, ValueError): return []
+
+
+def wine_dll_names(wine):
+    """Lowercase file names of the Windows DLLs this Wine build brings along."""
+    names = set()
+    for w in dedupe([wine, os.path.realpath(wine)]):
+        root = os.path.dirname(os.path.dirname(w))
+        for d in (f"{root}/lib*/wine", f"{root}/lib*/*/wine"):
+            names.update(re.sub(r"\.so$", "", os.path.basename(f).lower()) for f in glob.glob(f"{d}/*-windows/*") + glob.glob(f"{d}/*"))
+    return names
+
+
+def missing_imports(name, prog):
+    """Rows for the DLLs a saved program imports that are not in its own folder, the prefix's Windows folders or Wine's own DLLs; [] when there is nothing to check."""
+    cfg = load_conf(name); p = cfg["programs"].get(prog); wine = resolve_runner(cfg["runner"])[0]
+    if not p or not wine or not os.path.isfile(p["exe"]): return []
+    try:
+        with open(p["exe"], "rb") as f: data = f.read(1 << 26)
+    except OSError: return []
+    have = wine_dll_names(wine)
+    for d in (os.path.dirname(p["exe"]), *(f"{private_home(name)}/.wine/drive_c/windows/{s}" for s in ("system32", "syswow64"))):
+        try: have.update(n.lower() for n in os.listdir(d))
+        except OSError: pass     # no such folder yet
+    who = os.path.basename(p["exe"])
+    return [dll_row(n, who) for n in dedupe(pe_imports(data)) if not n.lower().startswith(("api-ms-", "ext-ms-")) and n.lower() not in have]
+
+
 def diagnose_header(name):
     """Lines for the top of a troubleshoot log, so the log alone says which Wine, host and settings it came from."""
     cfg = load_conf(name); wine = resolve_runner(cfg["runner"])[0]
@@ -745,10 +796,7 @@ def diagnose_report(text, pm=None):
         mods.append((path.rsplit("\\", 1)[-1], int(m.group(2), 16)))
         if m.group(3) == "native" and not path.lower().startswith("c:\\windows"): natives.append(path)
     for m in MISSING_DLL_RE.finditer(text):
-        n = m.group(1).lower()
-        verb = next((v for p, v in DLL_VERBS if n.startswith(p)), None)
-        who = m.group(2) and m.group(2).strip('L"')
-        out.append(f"missing Windows DLL {m.group(1)}" + (f" (needed by {who})" if m.group(2) else "") + (f": winecask tricks NAME {verb}" if verb else ""))
+        out.append(dll_row(m.group(1), m.group(2) and m.group(2).strip('L"')))
     libs = dedupe(MISSING_SO_RE.findall(text) + FAILED_LIB_RE.findall(text))
     for m in NO_DRIVER_RE.finditer(text):
         tried = m.group(1).strip('L"')
@@ -2245,7 +2293,7 @@ def cmd_diagnose(a):
     run, loaded = o.get("--run"), o.get("--loaded")
     if run and len(a) < 2 or not run and len(a) > 1: die("usage: winecask diagnose [--loaded] [LOGFILE]  |  winecask diagnose --run [--loaded] NAME PROGRAM [args]   (--run starts the program once with a debug log; close it to see what failed; --loaded also lists the system libraries it really loaded, from an LD_DEBUG=libs log, which is big; no file: read the log from standard input)")
     if run:
-        check_name(a[0]); fd, path = tempfile.mkstemp(prefix=f"winecask-{a[0]}-", suffix=".log")
+        check_name(a[0]); pre = missing_imports(a[0], a[1]); fd, path = tempfile.mkstemp(prefix=f"winecask-{a[0]}-", suffix=".log")
         print(f"running {a[1]} with a debug log; close it when done (winecask stop {a[0]} if it hangs)", flush=True)
         with os.fdopen(fd, "w") as f:
             f.write("\n".join(diagnose_header(a[0])) + "\n"); f.flush()
@@ -2256,6 +2304,7 @@ def cmd_diagnose(a):
         with (open(a[0], errors="replace") if a else sys.stdin) as f: text = f.read()
     except OSError as e: die(f"can't read {a[0]}: {e}")
     rows = diagnose_report(text, package_manager())
+    if run: known = {r.lower().split(": ")[0].split(" (")[0] for r in rows}; rows = [r for r in pre if r.lower().split(": ")[0].split(" (")[0] not in known] + rows
     if loaded: rows += loaded_report(text, package_manager()) or ["no LD_DEBUG=libs lines in this log; make one with: winecask diagnose --run --loaded NAME PROGRAM"]
     if not rows and run: print("nothing recognised as a problem in the log"); return
     if not rows: die("nothing recognised in that log; make one with: winecask diagnose --run NAME PROGRAM")

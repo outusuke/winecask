@@ -1080,6 +1080,27 @@ class Commands(unittest.TestCase):
         self.assertIn("pacman -F libz.so.1", S.lib_install_hint("libz.so.1", "pacman")); self.assertIn("install the package that provides", S.lib_install_hint("libz.so.1", None))
         self.assertEqual(S.module_at([("a", 10), ("b", 20)], 25), ("b", 20)); self.assertIsNone(S.module_at([("a", 10)], 5))
 
+    def test_pe_imports_and_missing_dlls(self):
+        def make_pe(names):
+            desc = (len(names) + 1) * 20; strs = b""; ptrs = []
+            for n in names: ptrs.append(0x1000 + desc + len(strs)); strs += n.encode() + b"\0"
+            body = b"".join(S.struct.pack("<5I", 0, 0, 0, p, 0) for p in ptrs) + bytes(20) + strs
+            opt = bytearray(240); S.struct.pack_into("<H", opt, 0, 0x20B); S.struct.pack_into("<I", opt, 108, 16); S.struct.pack_into("<I", opt, 120, 0x1000)
+            head = (b"MZ" + bytes(0x3A) + S.struct.pack("<I", 0x40) + b"PE\0\0" + S.struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 240, 0x22) + bytes(opt)
+                    + S.struct.pack("<8s4I", b".idata", len(body), 0x1000, len(body), 0x200) + bytes(16))
+            return head.ljust(0x200, b"\0") + body
+        names = ["KERNEL32.dll", "MyLib.dll", "Gone.dll", "api-ms-win-core-x.dll"]; pe = make_pe(names)
+        self.assertEqual(S.pe_imports(pe), names); self.assertEqual(S.pe_imports(b"MZ"), []); self.assertEqual(S.pe_imports(pe[:300]), []); self.assertEqual(S.pe_imports(b"\x7fELF"), [])
+        fake_runner(f"{S.RUNNERS}/pe-r"); os.makedirs(f"{S.RUNNERS}/pe-r/lib/wine/x86_64-windows"); open(f"{S.RUNNERS}/pe-r/lib/wine/x86_64-windows/kernel32.dll", "w").close()
+        quiet(S.cmd_create, ["--runner", "pe-r", "--no-init", "pe1"])
+        d = f"{TMP}/pe-app"; os.makedirs(d, exist_ok=True); open(f"{d}/a.exe", "wb").write(pe); open(f"{d}/mylib.dll", "w").close()
+        quiet(S.cmd_program, ["pe1", "add", "a", f"{d}/a.exe"])
+        self.assertEqual(S.missing_imports("pe1", "a"), ["missing Windows DLL Gone.dll (needed by a.exe)"]); self.assertEqual(S.missing_imports("pe1", "nope"), [])
+        old = S.subprocess.run; S.subprocess.run = lambda cmd, stdout=None, **k: stdout.write("clean run\n")
+        try: code, out, _ = quiet(S.cmd_diagnose, ["--run", "pe1", "a"])
+        finally: S.subprocess.run = old
+        self.assertIn("missing Windows DLL Gone.dll", out)
+
     def test_diagnose_command(self):
         fake_runner(f"{S.RUNNERS}/dg-r"); quiet(S.cmd_create, ["--runner", "dg-r", "--no-init", "dg"])
         f = f"{TMP}/diag.log"; open(f, "w").write("wine: libfoo.so.1: cannot open shared object file\n")
