@@ -382,7 +382,7 @@ def gui_load():
             self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add_row(self.env_add)
             g = self.group(sets, "Danger")
             self.action_row(g, "Reset", "Start over: deletes the Wine prefix, installed programs and everything saved here. Settings are kept", "Reset…", lambda: self.confirm("Reset", "reset", False))
-            self.action_row(g, "Remove", "Deletes this prefix completely, including its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
+            self.action_row(g, "Remove", "Moves this prefix and its settings to the trash", "Remove…", lambda: self.confirm("Remove", "remove", True))
 
             self.switch_rows(self.group(box, "Access", "What the program may use"), ("net", "gpu", "sound", "dir"))
             g = self.group(box, "Display")
@@ -965,7 +965,7 @@ def gui_load():
         def confirm(self, label, cmd, forget, verb=None, text=None):
             if not self.cur: return
             n = self.cur
-            d = Adw.AlertDialog(heading=f"{label} {n}?", body=f"{text} {n}. It cannot be undone." if text else f"This deletes {tilde(prefix_root(n) if forget else private_home(n))}" + ("" if forget else " and the saved changes in program folders") + ". It cannot be undone.")
+            d = Adw.AlertDialog(heading=f"{label} {n}?", body=f"{text} {n}. It cannot be undone." if text else f"This moves {tilde(prefix_root(n))} and its settings to the trash; restore them from there if you change your mind." if forget else f"This deletes {tilde(prefix_root(n) if forget else private_home(n))}" + ("" if forget else " and the saved changes in program folders") + ". It cannot be undone.")
             d.add_response("cancel", "Cancel"); d.add_response("go", label); d.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "go" and self.job(cmd, "--yes", n, *([verb] if verb else []), then=self.refresh))
 

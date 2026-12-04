@@ -881,17 +881,23 @@ def cmd_reset(a):
 
 
 def cmd_remove(a):
-    o, a = parse_args(a, ("--yes",))
-    if len(a) != 1: die("usage: winecask remove [--yes] NAME   (reset, then forget the prefix and its settings)")
+    o, a = parse_args(a, ("--yes", "--permanent"))
+    if len(a) != 1: die("usage: winecask remove [--yes] [--permanent] NAME   (forget the prefix and its settings: they go to the trash, or are deleted for good with --permanent)")
     name = check_name(a[0]); load_conf(name); need_stopped(name)
     warn_unsaved_overlay(name)
-    if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name}?", o.get("--yes")): die("not deleted")
+    perm = o.get("--permanent")
+    if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name} for good?" if perm else f"move {tilde(prefix_root(name))} and the settings of {name} to the trash?", o.get("--yes")): die("not removed")
     cfg = load_conf(name)
+    if not perm:
+        try:
+            if os.path.lexists(prefix_root(name)): trash_path(prefix_root(name))
+        except OSError as e: die(f"could not move {tilde(prefix_root(name))} to the trash ({e.strerror or e}); nothing was removed. --permanent deletes it for good")
     for prog in cfg["programs"]: drop_menu_entry(name, prog)
     if os.path.exists(os.path.join(desktop_dir(), f"winecask-{name}.desktop")): cmd_desktop(["--remove", name])
-    if not rmtree_force(prefix_root(name)): die(f"could not delete all of {tilde(prefix_root(name))}; the settings of {name} are kept, so remove can be run again")
-    os.unlink(conf_path(name))
-    print(f"removed {name}")
+    if perm and not rmtree_force(prefix_root(name)): die(f"could not delete all of {tilde(prefix_root(name))}; the settings of {name} are kept, so remove can be run again")
+    try: trash_path(conf_path(name)) if not perm else os.unlink(conf_path(name))
+    except OSError as e: die(f"{tilde(prefix_root(name))} is in the trash but the settings of {name} could not be ({e.strerror or e}); remove can be run again")
+    print(f"removed {name}" + ("" if perm else " (moved to the trash)"))
 
 
 def cmd_runner(a):

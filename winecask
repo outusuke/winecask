@@ -154,10 +154,8 @@ def name_ok(n):
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,47}", n))
 
 
-def rmtree_force(path):
+def unlock_tree(path):
     # overlayfs leaves work/work at mode 000, which plain rmtree skips without an error
-    if os.path.islink(path): os.unlink(path); return True
-    if not os.path.lexists(path): return True
     try: os.chmod(path, 0o700)
     except OSError: pass
     for root, dirs, _ in os.walk(path):
@@ -166,8 +164,32 @@ def rmtree_force(path):
             if not os.path.islink(p):
                 try: os.chmod(p, 0o700)
                 except OSError: pass
+
+
+def rmtree_force(path):
+    if os.path.islink(path): os.unlink(path); return True
+    if not os.path.lexists(path): return True
+    unlock_tree(path)
     shutil.rmtree(path, ignore_errors=True)
     return not os.path.lexists(path)
+
+
+def trash_path(path):
+    """Move a file or folder into the user's trash (the freedesktop layout, so a file manager can restore it). Raises OSError when it can't, e.g. the trash is on another disk."""
+    root = os.path.join(os.environ.get("XDG_DATA_HOME") or f"{HOME}/.local/share", "Trash")
+    for d in ("files", "info"): os.makedirs(f"{root}/{d}", mode=0o700, exist_ok=True)
+    base = os.path.basename(path.rstrip("/")); name, n = base, 1
+    while True:
+        if not os.path.lexists(f"{root}/files/{name}"):
+            try: fd = os.open(f"{root}/info/{name}.trashinfo", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); break
+            except FileExistsError: pass
+        n += 1; name = f"{base}.{n}"
+    with os.fdopen(fd, "w") as f: f.write(f"[Trash Info]\nPath={urllib.parse.quote(os.path.abspath(path))}\nDeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+    try:
+        if os.path.isdir(path) and not os.path.islink(path): unlock_tree(path)
+        os.rename(path, f"{root}/files/{name}")
+    except OSError:
+        os.unlink(f"{root}/info/{name}.trashinfo"); raise
 
 
 def check_name(n):
@@ -2340,17 +2362,23 @@ def cmd_reset(a):
 
 
 def cmd_remove(a):
-    o, a = parse_args(a, ("--yes",))
-    if len(a) != 1: die("usage: winecask remove [--yes] NAME   (reset, then forget the prefix and its settings)")
+    o, a = parse_args(a, ("--yes", "--permanent"))
+    if len(a) != 1: die("usage: winecask remove [--yes] [--permanent] NAME   (forget the prefix and its settings: they go to the trash, or are deleted for good with --permanent)")
     name = check_name(a[0]); load_conf(name); need_stopped(name)
     warn_unsaved_overlay(name)
-    if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name}?", o.get("--yes")): die("not deleted")
+    perm = o.get("--permanent")
+    if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name} for good?" if perm else f"move {tilde(prefix_root(name))} and the settings of {name} to the trash?", o.get("--yes")): die("not removed")
     cfg = load_conf(name)
+    if not perm:
+        try:
+            if os.path.lexists(prefix_root(name)): trash_path(prefix_root(name))
+        except OSError as e: die(f"could not move {tilde(prefix_root(name))} to the trash ({e.strerror or e}); nothing was removed. --permanent deletes it for good")
     for prog in cfg["programs"]: drop_menu_entry(name, prog)
     if os.path.exists(os.path.join(desktop_dir(), f"winecask-{name}.desktop")): cmd_desktop(["--remove", name])
-    if not rmtree_force(prefix_root(name)): die(f"could not delete all of {tilde(prefix_root(name))}; the settings of {name} are kept, so remove can be run again")
-    os.unlink(conf_path(name))
-    print(f"removed {name}")
+    if perm and not rmtree_force(prefix_root(name)): die(f"could not delete all of {tilde(prefix_root(name))}; the settings of {name} are kept, so remove can be run again")
+    try: trash_path(conf_path(name)) if not perm else os.unlink(conf_path(name))
+    except OSError as e: die(f"{tilde(prefix_root(name))} is in the trash but the settings of {name} could not be ({e.strerror or e}); remove can be run again")
+    print(f"removed {name}" + ("" if perm else " (moved to the trash)"))
 
 
 def cmd_runner(a):
@@ -2964,7 +2992,7 @@ def gui_load():
             self.env_add = Adw.EntryRow(title="Add NAME=value", show_apply_button=True); self.env_add.connect("apply", self.on_env_add); self.env_group.add_row(self.env_add)
             g = self.group(sets, "Danger")
             self.action_row(g, "Reset", "Start over: deletes the Wine prefix, installed programs and everything saved here. Settings are kept", "Reset…", lambda: self.confirm("Reset", "reset", False))
-            self.action_row(g, "Remove", "Deletes this prefix completely, including its settings", "Remove…", lambda: self.confirm("Remove", "remove", True))
+            self.action_row(g, "Remove", "Moves this prefix and its settings to the trash", "Remove…", lambda: self.confirm("Remove", "remove", True))
 
             self.switch_rows(self.group(box, "Access", "What the program may use"), ("net", "gpu", "sound", "dir"))
             g = self.group(box, "Display")
@@ -3547,7 +3575,7 @@ def gui_load():
         def confirm(self, label, cmd, forget, verb=None, text=None):
             if not self.cur: return
             n = self.cur
-            d = Adw.AlertDialog(heading=f"{label} {n}?", body=f"{text} {n}. It cannot be undone." if text else f"This deletes {tilde(prefix_root(n) if forget else private_home(n))}" + ("" if forget else " and the saved changes in program folders") + ". It cannot be undone.")
+            d = Adw.AlertDialog(heading=f"{label} {n}?", body=f"{text} {n}. It cannot be undone." if text else f"This moves {tilde(prefix_root(n))} and its settings to the trash; restore them from there if you change your mind." if forget else f"This deletes {tilde(prefix_root(n) if forget else private_home(n))}" + ("" if forget else " and the saved changes in program folders") + ". It cannot be undone.")
             d.add_response("cancel", "Cancel"); d.add_response("go", label); d.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             d.choose(self, None, lambda dl, res: dl.choose_finish(res) == "go" and self.job(cmd, "--yes", n, *([verb] if verb else []), then=self.refresh))
 
@@ -3733,7 +3761,7 @@ winecask self-install [--remove]                 copy winecask to ~/.local/bin a
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
 winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, mangohud, gamemode, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
-winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
+winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too and moves it to the trash
 winecask runner list | available [--all] [--refresh] [--page N] [SOURCE]   Wine builds under ~/.local/share/winecask/runners; available lists downloads for this computer (kron4ek, ge-proton, owner/repo), kept for an hour
 winecask runner add ARCHIVE|URL|SOURCE:FILE [NAME]   unpack a Wine build; a link or SOURCE:FILE is downloaded first
 winecask runner remove [--yes] NAME              delete a Wine build; refused while a prefix uses it

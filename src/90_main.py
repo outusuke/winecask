@@ -22,7 +22,7 @@ winecask self-install [--remove]                 copy winecask to ~/.local/bin a
 winecask shell [--profile P] NAME                a shell inside the sandbox, to look around
 winecask set NAME KEY VALUE                      net, gpu, sound, display, hidraw, usb, webcam, print, compat32, dir, dxvk, vkd3d, mangohud, gamemode, sync, winedebug, winver, workdir, pre_launch, runner, dll_overrides, share, share_ro, allow_syscall, setenv
 winecask show [--profile P] NAME                 settings and the bubblewrap command that would run
-winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too
+winecask list | reset NAME | remove NAME         prefixes; reset deletes the Wine prefix, remove forgets it too and moves it to the trash
 winecask runner list | available [--all] [--refresh] [--page N] [SOURCE]   Wine builds under ~/.local/share/winecask/runners; available lists downloads for this computer (kron4ek, ge-proton, owner/repo), kept for an hour
 winecask runner add ARCHIVE|URL|SOURCE:FILE [NAME]   unpack a Wine build; a link or SOURCE:FILE is downloaded first
 winecask runner remove [--yes] NAME              delete a Wine build; refused while a prefix uses it

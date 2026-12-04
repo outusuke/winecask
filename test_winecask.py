@@ -8,6 +8,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp(prefix="winecask-test.")
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 os.environ["WINECASK_HOME"] = TMP                      # before the import: the paths are built from it
+os.environ["XDG_DATA_HOME"] = f"{TMP}/.local/share"       # the trash and the menu entries stay under TMP too
 os.environ["WINECASK_GUI"] = "1"                       # no desktop notifications from the tests
 loader = importlib.machinery.SourceFileLoader("winecask_mod", os.path.join(ROOT, "winecask"))
 spec = importlib.util.spec_from_loader("winecask_mod", loader)
@@ -1150,6 +1151,19 @@ class Commands(unittest.TestCase):
         self.assertEqual(quiet(S.cmd_reset, ["t4"])[0], 1)                       # asks, and stdin says no
         quiet(S.cmd_reset, ["--yes", "t4"]); self.assertFalse(os.path.exists(f"{S.private_home('t4')}/save.dat")); self.assertTrue(os.path.exists(S.conf_path("t4")))
         quiet(S.cmd_remove, ["--yes", "t4"]); self.assertFalse(os.path.exists(S.conf_path("t4"))); self.assertFalse(os.path.exists(S.prefix_root("t4")))
+
+    def test_remove_sends_the_prefix_to_the_trash(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "tr1"]); open(f"{S.private_home('tr1')}/save.dat", "w").close()
+        os.makedirs(f"{S.prefix_root('tr1')}/overlay/work/work"); os.chmod(f"{S.prefix_root('tr1')}/overlay/work/work", 0)
+        code, out, _ = quiet(S.cmd_remove, ["--yes", "tr1"]); self.assertEqual(code, 0); self.assertIn("trash", out)
+        trash = f"{os.environ['XDG_DATA_HOME']}/Trash"
+        self.assertFalse(os.path.exists(S.prefix_root("tr1"))); self.assertFalse(os.path.exists(S.conf_path("tr1")))
+        self.assertTrue(os.path.exists(f"{trash}/files/tr1/home/save.dat")); self.assertTrue(os.path.exists(f"{trash}/files/tr1.conf"))
+        self.assertIn(f"Path={S.prefix_root('tr1')}", read(f"{trash}/info/tr1.trashinfo")); self.assertIn("DeletionDate=", read(f"{trash}/info/tr1.trashinfo"))
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "tr1"]); quiet(S.cmd_remove, ["--yes", "tr1"])
+        self.assertTrue(os.path.exists(f"{trash}/files/tr1.2")); self.assertTrue(os.path.exists(f"{trash}/info/tr1.2.trashinfo"))
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "tr2"]); code, out, _ = quiet(S.cmd_remove, ["--yes", "--permanent", "tr2"])
+        self.assertEqual(code, 0); self.assertFalse(os.path.exists(S.prefix_root("tr2"))); self.assertFalse(os.path.exists(f"{trash}/files/tr2"))
 
     def test_reset_and_remove_wait_for_a_running_prefix(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t5"]); open(f"{S.private_home('t5')}/save.dat", "w").close()
