@@ -1101,6 +1101,14 @@ class Commands(unittest.TestCase):
         finally: S.subprocess.run = old
         self.assertIn("missing Windows DLL Gone.dll", out)
 
+    def test_diagnose_names_the_module_from_the_backtrace(self):
+        dump = "Unhandled exception: page fault on write access to 0x00000000 in 32-bit code (0x0043369e).\nRegister dump:\nBacktrace:\n"
+        rows = S.diagnose_report(dump + "=>0 0x0043369e in elementclient (+0x3369e) (0x0b3ee938)\n  1 0x7b82ce82 CONSOLE_SendEventThread+0xe1(pmt=0x0(nil)) in kernel32 (0x0b3eea28)\n")
+        self.assertEqual(rows, ["crash address 0x43369E is in elementclient"])
+        rows = S.diagnose_report(dump + "=>0 0x7bc7f3da start_thread+0xe9(info=0x7ffa0fb8) [/src/thread.c:408] in ntdll (0x0b3ef468)\n")
+        self.assertEqual(rows, ["crash address 0x7BC7F3DA is in ntdll (function start_thread)"])
+        self.assertEqual(S.diagnose_report("Backtrace:\nnothing here"), [])
+
     def test_diagnose_command(self):
         fake_runner(f"{S.RUNNERS}/dg-r"); quiet(S.cmd_create, ["--runner", "dg-r", "--no-init", "dg"])
         f = f"{TMP}/diag.log"; open(f, "w").write("wine: libfoo.so.1: cannot open shared object file\n")

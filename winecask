@@ -697,6 +697,7 @@ NO_DRIVER_RE = re.compile(r"No driver from (\S+) could be initialized")
 CRASH_ADDR_RE = re.compile(r"Unhandled (?:exception 0x[0-9a-f]+|page fault on \w+ access to [0-9A-Fa-f]+) at address (?:0x)?([0-9A-Fa-f]+)")
 GL_FAIL_RE = re.compile(r"Failed to get a GL context|Failed to create a window|no driver could be loaded", re.I)
 MODE_FAIL_RE = re.compile(r"NtUserChangeDisplaySettings .* returned -2")
+BACKTRACE_RE = re.compile(r"^Backtrace:\s*\n=>\d+ 0x([0-9A-Fa-f]+) (?:(\S+?)\+0x[0-9A-Fa-f]+\(.*?\) )?(?:\[[^\]]*\] )?in (\S+)", re.M)
 HANDLER_RE = re.compile(r"calling handler at ([0-9A-Fa-f]+)")
 ERR_RE = re.compile(r"^\S*?err:(\S+?):(\S+) (.*)$", re.M)
 AUDIO_LIBS = ("libpulse.so.0", "libasound.so.2")
@@ -807,8 +808,10 @@ def diagnose_report(text, pm=None):
     if "stack overflow" in text:
         handlers = [h.upper() for h in HANDLER_RE.findall(text)]
         if handlers: addrs.append(int(max(set(handlers), key=handlers.count), 16))
+    bt = BACKTRACE_RE.search(text)
+    if bt: out.append(f"crash address 0x{int(bt[1], 16):X} is in {bt[3]}" + (f" (function {bt[2]})" if bt[2] else ""))
     for a in dedupe(addrs):
-        hit = module_at(mods, a)
+        hit = module_at(mods, a) if not bt or a != int(bt[1], 16) else None
         if hit: out.append(f"crash address 0x{a:X} is {a - hit[1]:#x} bytes past the start of {hit[0]} (the nearest module loaded below it; the log has no sizes)")
     hint = []
     if GL_FAIL_RE.search(text):
