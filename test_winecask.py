@@ -1092,7 +1092,7 @@ class Commands(unittest.TestCase):
         try: code, out, _ = quiet(S.cmd_diagnose, ["--run", "dg", "prog"])
         finally: S.subprocess.run = old_run
         self.assertTrue(open(os.path.expanduser(out.split("log: ")[1].split()[0])).read().startswith("# winecask "))
-        self.assertIn("libfoo.so.1", out); self.assertEqual(seen[0][-5:], ["launch", "--debug", "+loaddll,err+all", "dg", "prog"]); self.assertEqual(quiet(S.cmd_diagnose, ["--run", "dg"])[0], 1)
+        self.assertIn("libfoo.so.1", out); self.assertEqual(seen[0][-5:], ["launch", "--debug", "+loaddll,+timestamp,warn+module,err+all", "dg", "prog"]); self.assertEqual(quiet(S.cmd_diagnose, ["--run", "dg"])[0], 1)
         def ctrl_c(cmd, stdout=None, **k): stdout.write("wine: libfoo.so.1: cannot open shared object file\n"); raise KeyboardInterrupt
         S.subprocess.run = ctrl_c
         try: self.assertIn("libfoo.so.1", quiet(S.cmd_diagnose, ["--run", "dg", "prog"])[1])
@@ -1241,7 +1241,7 @@ class Commands(unittest.TestCase):
         S.subprocess.run = lambda cmd, stdout=None, **k: (seen.append(cmd), stdout.write("  1:\tcalling init: /usr/lib/libX11.so.6\n"))
         try: quiet(S.cmd_diagnose, ["--run", "--loaded", "dg", "prog"])
         finally: S.subprocess.run = old
-        self.assertEqual(seen[0][-7:], ["launch", "--debug", "+loaddll,err+all", "--env", "LD_DEBUG=libs", "dg", "prog"])
+        self.assertEqual(seen[0][-7:], ["launch", "--debug", "+loaddll,+timestamp,warn+module,err+all", "--env", "LD_DEBUG=libs", "dg", "prog"])
 
     def test_doctor_runs(self):
         rows = S.doctor_checks()

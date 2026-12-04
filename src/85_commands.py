@@ -841,7 +841,7 @@ def cmd_diagnose(a):
         print(f"running {a[1]} with a debug log; close it when done (winecask stop {a[0]} if it hangs)", flush=True)
         with os.fdopen(fd, "w") as f:
             f.write("\n".join(diagnose_header(a[0])) + "\n"); f.flush()
-            try: subprocess.run([sys.executable, os.path.realpath(__file__), "launch", "--debug", "+loaddll,err+all", *(["--env", "LD_DEBUG=libs"] if loaded else []), *a], stdout=f, stderr=subprocess.STDOUT)
+            try: subprocess.run([sys.executable, os.path.realpath(__file__), "launch", "--debug", "+loaddll,+timestamp,warn+module,err+all", *(["--env", "LD_DEBUG=libs"] if loaded else []), *a], stdout=f, stderr=subprocess.STDOUT)
             except KeyboardInterrupt: pass
         a = [path]; print(f"log: {tilde(path)}")
     try:
