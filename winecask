@@ -3269,9 +3269,13 @@ def gui_load():
             env = Adw.EntryRow(title="Environment (NAME=value NAME2=value)", text=" ".join(p["env"]), show_apply_button=True)
             env.connect("apply", lambda r: self.on_program_env(name, r.get_text())); g.add(env)
             tr = Adw.ActionRow(title="Troubleshoot", subtitle="Runs it once with a debug log and lists what failed; close the program to see the result")
-            tb = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); tb.connect("clicked", lambda _b: self.job("diagnose", "--run", self.cur, name)); tr.add_suffix(tb); g.add(tr)
+            tb = Gtk.Button(label="Run", valign=Gtk.Align.CENTER); tb.connect("clicked", lambda b: self.run_troubleshoot(b, name)); tr.add_suffix(tb); g.add(tr)
             body = Adw.ToolbarView(content=page); body.add_top_bar(Adw.HeaderBar())
             Adw.Dialog(title=name, content_width=480, child=body).present(self)
+
+        def run_troubleshoot(self, btn, name):
+            btn.set_sensitive(False); btn.set_label("Running…")
+            self.job("diagnose", "--run", self.cur, name, then=lambda: (btn.set_sensitive(True), btn.set_label("Run")))
 
         def on_prog_del(self, name):
             cfg = load_conf(self.cur); cfg["programs"].pop(name, None); save_conf(self.cur, cfg); drop_menu_entry(self.cur, name); self.fill_programs(cfg)
@@ -3579,7 +3583,7 @@ def gui_load():
         def job(self, *args, then=None, ok=None, report=None, on_line=None):
             self.log(f"$ winecask {' '.join(args)}\n")
             try: p = Gio.Subprocess.new(gui_argv(*args), Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
-            except GLib.Error as e: self.toast(str(e)); return
+            except GLib.Error as e: self.toast(str(e)); then and then(); return
             self.busy += 1; self.spinner.start()
             n0 = self.cur; before = overlay_summary(n0) if n0 and args[0] in ("run", "launch") else None
             out = Gio.DataInputStream.new(p.get_stdout_pipe()); seen = []; live = {"on": before is not None, "told": False}
