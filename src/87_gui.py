@@ -318,10 +318,6 @@ def gui_load():
 
             self.run_group = self.group(progs, "Running", "Programs running in this prefix now"); self.run_group.set_visible(False)
             g = self.group(progs, "Run")
-            self.info = Adw.ActionRow(title="Prefix", subtitle_selectable=True); g.add(self.info)
-            b = Gtk.Button(label="Open", valign=Gtk.Align.CENTER, tooltip_text="Open the prefix folder in your file manager")
-            b.connect("clicked", lambda _b: self.open_prefix()); self.info.add_suffix(b)
-            self.action_row(g, "Rename", "Gives this prefix a new name; its menu entries follow. Stop its programs first", "Rename…", self.rename_dialog)
             self.action_row(g, "Run a program", "Controllers on; options in the next step. You can also drop a file on this window", "Choose…", lambda: self.pick("Run a program", self.run_dialog))
             self.action_row(g, "Install a program", "Offline, and only that file is visible", "Choose…", lambda: self.pick("Choose a setup file", lambda p: self.job("install", self.cur, p)))
             self.action_row(g, "Uninstall a program", "Programs installed in this prefix, with their own uninstallers; offline", "Choose…", self.uninstall_dialog)
@@ -332,9 +328,10 @@ def gui_load():
             self.prog_inst = Adw.ActionRow(title="Save an installed program", subtitle="Programs installed in this prefix"); b = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
             b.connect("clicked", lambda _b: self.import_dialog()); self.prog_inst.add_suffix(b); self.prog_group.add(self.prog_inst)
             g = self.group(progs, "Files")
+            self.info = Adw.ActionRow(title="Prefix folder", subtitle_selectable=True); g.add(self.info)
+            b = Gtk.Button(label="Open", valign=Gtk.Align.CENTER, tooltip_text="Open the prefix folder in your file manager")
+            b.connect("clicked", lambda _b: self.open_prefix()); self.info.add_suffix(b)
             self.action_row(g, "Browse files", "Open this prefix's C: drive in your file manager", "Open", self.open_files)
-            self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
-            self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
             self.action_row(g, "Files saved by programs", "Files programs saved while running in their own folder. Review them, then apply or discard them", "Review…", self.overlay_dialog)
             tools = self.collapsed(progs, "Wine tools", "Wine's own programs, run inside this prefix")
             for cmd, title in GUI_TOOLS: self.action_row(tools, title, cmd, "Open", lambda c=cmd: self.job("run", self.cur, *c.split()))
@@ -354,6 +351,11 @@ def gui_load():
             self.tricks.connect("apply", self.on_tricks); g.add_row(self.tricks)
             self.action_row(g, "Browse all verbs", "Search winetricks's list and install one", "Browse…", self.browse_tricks)
             self.action_row(g, "Winetricks window", "Pick runtimes and fonts from a list", "Open", lambda: self.job("tricks", self.cur, then=self.mark_deps))
+
+            g = self.group(sets, "Prefix")
+            self.action_row(g, "Rename", "Gives this prefix a new name; its menu entries follow. Stop its programs first", "Rename…", self.rename_dialog)
+            self.menu = Adw.SwitchRow(title="Open .exe and .msi files with this prefix", subtitle="Adds an entry for your file manager's Open With")
+            self.menu.connect("notify::active", self.on_menu); g.add(self.menu)
 
             build = self.group(sets, "Wine build", "Builds you add live under ~/.local/share/winecask/runners")
             self.runner_values = [""]
