@@ -115,6 +115,51 @@ def apply_bottle(cfg, bc, notes):
                 cfg["programs"].pop(prog, None); notes.append(f"program '{prog}' not copied: {e}")
 
 
+def lnk_target(data):
+    """Target and arguments of a Windows .lnk file; (None, "") when neither can be found."""
+    at = lambda o, n: int.from_bytes(data[o:o + n], "little")
+    target, args = None, ""
+    try:
+        if len(data) < 76 or at(0, 4) != 0x4C: return None, ""
+        flags, pos = at(20, 4), 76
+        if flags & 1: pos += 2 + at(pos, 2)
+        if flags & 2:
+            if at(pos + 8, 4) & 1:
+                base, suffix = pos + at(pos + 16, 4), pos + at(pos + 24, 4)
+                target = (data[base:data.index(b"\0", base)] + data[suffix:data.index(b"\0", suffix)]).decode("latin-1")
+            pos += at(pos, 4)
+        for bit in (0x4, 0x8, 0x10, 0x20, 0x40):
+            if not flags & bit: continue
+            n = at(pos, 2); w = 2 if flags & 0x80 else 1
+            text = data[pos + 2:pos + 2 + n * w].decode("utf-16-le" if w == 2 else "latin-1")
+            if bit == 0x20: args = text
+            pos += 2 + n * w
+    except (ValueError, IndexError): pass
+    if not target:     # a link with only an ID list: pick the .exe path out of the raw bytes
+        m = re.search(rb"[A-Za-z]\x00:\x00\\\x00(?:..)+?\.\x00e\x00x\x00e\x00", data, re.S | re.I)
+        if m: target = m[0].decode("utf-16-le")
+        else:
+            m = re.search(rb"[A-Za-z]:\\[^\x00\r\n]+?\.exe", data, re.I)
+            target = m[0].decode("latin-1") if m else None
+    return target, args
+
+
+def apply_shortcuts(cfg, root):
+    """Bottles lists programs from Start Menu shortcuts without writing them to bottle.yml; save those too."""
+    menus = [f"{root}/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs", *sorted(glob.glob(f"{root}/drive_c/users/*/AppData/Roaming/Microsoft/Windows/Start Menu/Programs"))]
+    for menu in menus:
+        for d, _, files in sorted(os.walk(menu)):
+            for f in sorted(files):
+                if not f.lower().endswith(".lnk") or "uninstall" in f.lower(): continue
+                try:
+                    with open(f"{d}/{f}", "rb") as fh: exe, args = lnk_target(fh.read(1 << 20))
+                except OSError: continue
+                if not exe or not exe.lower().endswith(".exe") or re.match(r"[A-Za-z]:\\windows\\", exe, re.I): continue
+                prog = program_name(f[:-4])
+                if prog in cfg["programs"] or any(p["exe"].lower() == exe.lower() for p in cfg["programs"].values()): continue
+                if set_program(cfg, prog, "exe", exe) or set_program(cfg, prog, "args", args): cfg["programs"].pop(prog, None)
+
+
 def cmd_import(a):
     o, a = parse_args(a, ("--no-init",))
     if len(a) not in (1, 2): die("usage: winecask import [--no-init] BOTTLE|FOLDER|BACKUP.tar.gz [NAME]   (a Bottles bottle by name, a bottle or Wine prefix folder, or a Bottles full backup)")
@@ -134,6 +179,7 @@ def cmd_import(a):
         cfg, notes = default_conf(), []
         if not bc: notes.append("no bottle.yml: settings left at their defaults")
         apply_bottle(cfg, bc, notes)
+        apply_shortcuts(cfg, root)
         try:
             save_conf(name, cfg); ensure_prefix(name)
             dst = f"{private_home(name)}/.wine"

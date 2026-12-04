@@ -1326,6 +1326,16 @@ def fake_bin(folder, **scripts):
     return folder
 
 
+def make_lnk(target, args="", link_info=True):
+    """A minimal Windows shell link: LinkInfo holding the target path, or (link_info False) the path as bare UTF-16 text."""
+    head = bytearray(76); head[0] = 0x4C
+    if not link_info: return bytes(head) + b"\0\0" + target.encode("utf-16-le")
+    base = target.encode("latin-1") + b"\0"
+    info = (0x1C + len(base) + 1).to_bytes(4, "little") + (0x1C).to_bytes(4, "little") + (1).to_bytes(4, "little") + bytes(4) + (0x1C).to_bytes(4, "little") + bytes(4) + (0x1C + len(base)).to_bytes(4, "little") + base + b"\0"
+    head[20:24] = (0x2 | (0x20 | 0x80 if args else 0)).to_bytes(4, "little")
+    return bytes(head) + info + ((len(args)).to_bytes(2, "little") + args.encode("utf-16-le") if args else b"")
+
+
 class Bottles(unittest.TestCase):
     YML = """Name: Old Game
 Arch: win64
@@ -1387,6 +1397,19 @@ Installed_Dependencies:
         c = S.load_conf("bt7")
         self.assertEqual(c["dll_overrides"], "d3d11=n,b;winemenubuilder.exe=d")
         self.assertEqual(c["programs"]["Setup-Game"]["exe"], "C:\\Games\\g.exe"); self.assertNotIn("Gone", c["programs"])
+
+    def test_start_menu_shortcuts(self):
+        menu = f"{self.src}/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs"
+        os.makedirs(f"{menu}/Undertale [GOG.com]"); os.makedirs(f"{menu}/Accessories")
+        for f, data in (("Undertale [GOG.com]/Undertale.lnk", make_lnk("C:\\GOG Games\\Undertale\\UNDERTALE.exe", "-windowed")),
+                        ("Undertale [GOG.com]/Uninstall Undertale.lnk", make_lnk("C:\\GOG Games\\Undertale\\unins000.exe")),
+                        ("Accessories/Notepad.lnk", make_lnk("C:\\windows\\notepad.exe")),
+                        ("Bare.lnk", make_lnk("C:\\Games\\bare.exe", link_info=False))):
+            with open(f"{menu}/{f}", "wb") as fh: fh.write(data)
+        self.assertEqual(quiet(S.cmd_import, ["--no-init", self.src, "bt8"])[0], 0)
+        p = S.load_conf("bt8")["programs"]
+        self.assertEqual((p["Undertale"]["exe"], p["Undertale"]["args"], p["Bare"]["exe"]), ("C:\\GOG Games\\Undertale\\UNDERTALE.exe", "-windowed", "C:\\Games\\bare.exe"))
+        self.assertEqual(sorted(p), ["Bare", "Old-Game", "Tool", "Undertale"])
 
     def test_default_name_and_missing_runner(self):
         with open(f"{self.src}/bottle.yml", "w") as fh: fh.write(self.YML.replace("bt-r", "soda-9"))
