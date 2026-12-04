@@ -853,6 +853,17 @@ class Commands(unittest.TestCase):
         S.ensure_overlay("ov2", "/games/a")
         quiet(S.cmd_remove, ["--yes", "ov2"]); self.assertFalse(os.path.exists(S.overlay_root("ov2")))
 
+    def test_reset_and_remove_delete_what_overlayfs_leaves_locked(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ov3"])
+        for n in ("a", "b"):
+            S.ensure_overlay("ov3", f"/games/{n}"); base = S.overlay_dir("ov3", f"/games/{n}")
+            os.makedirs(f"{base}/work/work"); os.chmod(f"{base}/work/work", 0)
+            os.makedirs(f"{base}/upper/sub/deeper"); open(f"{base}/upper/sub/deeper/f", "w").close(); os.chmod(f"{base}/upper/sub/deeper", 0o500); os.chmod(f"{base}/upper/sub", 0o500)
+        code, _, err = quiet(S.cmd_reset, ["--yes", "ov3"]); self.assertIn("will be lost", err); self.assertIn("dir ov3 recover", err); self.assertFalse(os.path.exists(S.overlay_root("ov3")))
+        S.ensure_overlay("ov3", "/games/a"); os.makedirs(f"{S.overlay_dir('ov3', '/games/a')}/work/work"); os.chmod(f"{S.overlay_dir('ov3', '/games/a')}/work/work", 0)
+        code, _, _ = quiet(S.cmd_remove, ["--yes", "ov3"]); self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(S.prefix_root("ov3"))); self.assertFalse(os.path.exists(S.conf_path("ov3")))
+
     def test_dir_setting_applies_to_run_and_launch(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "ds"])
         d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/g.exe"; open(exe, "w").close()

@@ -14,6 +14,22 @@ def name_ok(n):
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,47}", n))
 
 
+def rmtree_force(path):
+    # overlayfs leaves work/work at mode 000, which plain rmtree skips without an error
+    if os.path.islink(path): os.unlink(path); return True
+    if not os.path.lexists(path): return True
+    try: os.chmod(path, 0o700)
+    except OSError: pass
+    for root, dirs, _ in os.walk(path):
+        for d in dirs:
+            p = os.path.join(root, d)
+            if not os.path.islink(p):
+                try: os.chmod(p, 0o700)
+                except OSError: pass
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.lexists(path)
+
+
 def check_name(n):
     if not name_ok(n): die(f"'{n}' is not a usable name (letters, digits, . _ - ; at most 48 characters, no leading symbol)")
     return n

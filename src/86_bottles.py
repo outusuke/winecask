@@ -138,7 +138,7 @@ def cmd_import(a):
             for f in BOTTLE_FILES:
                 if os.path.isfile(f"{root}/{f}"): shutil.copy2(f"{root}/{f}", f"{dst}/{f}")
         except BaseException:
-            shutil.rmtree(prefix_root(name), ignore_errors=True)
+            rmtree_force(prefix_root(name))
             if os.path.exists(conf_path(name)): os.unlink(conf_path(name))
             raise
     print(f"imported {a[0]} as {name} ({len(cfg['programs'])} saved program(s)), prefix {tilde(private_home(name))}/.wine")

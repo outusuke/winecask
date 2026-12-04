@@ -154,6 +154,22 @@ def name_ok(n):
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,47}", n))
 
 
+def rmtree_force(path):
+    # overlayfs leaves work/work at mode 000, which plain rmtree skips without an error
+    if os.path.islink(path): os.unlink(path); return True
+    if not os.path.lexists(path): return True
+    try: os.chmod(path, 0o700)
+    except OSError: pass
+    for root, dirs, _ in os.walk(path):
+        for d in dirs:
+            p = os.path.join(root, d)
+            if not os.path.islink(p):
+                try: os.chmod(p, 0o700)
+                except OSError: pass
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.lexists(path)
+
+
 def check_name(n):
     if not name_ok(n): die(f"'{n}' is not a usable name (letters, digits, . _ - ; at most 48 characters, no leading symbol)")
     return n
@@ -1464,7 +1480,7 @@ def undo_stamps(name):
 
 def purge_undo(name, now=None):
     for s in undo_stamps(name):
-        if s < (now or time.time()) - UNDO_MINUTES * 60: shutil.rmtree(f"{undo_root(name)}/{s}", ignore_errors=True)
+        if s < (now or time.time()) - UNDO_MINUTES * 60: rmtree_force(f"{undo_root(name)}/{s}")
 
 
 def undo_info(name):
@@ -1726,8 +1742,8 @@ def dir_undo(name, yes):
                 else:
                     try: os.unlink(dest); removed += 1
                     except OSError: pass
-        shutil.rmtree(here, ignore_errors=True); os.makedirs(overlay_root(name), mode=0o700, exist_ok=True); os.rename(f"{b}/{k}", here)
-    shutil.rmtree(b, ignore_errors=True)
+        rmtree_force(here); os.makedirs(overlay_root(name), mode=0o700, exist_ok=True); os.rename(f"{b}/{k}", here)
+    rmtree_force(b)
     print(f"undone: {back} replaced file(s) put back, {removed} copied file(s) removed; the saved files are in the prefix again")
 
 
@@ -1768,7 +1784,7 @@ def cmd_dir(a):
             os.makedirs(bundle, exist_ok=True); os.rename(x["dir"], f"{bundle}/{key}")
         print(f"recovered {n} file(s)"); print(f"undo within {UNDO_MINUTES} minutes: winecask dir {name} undo"); return
     if not confirm(f"discard the saved changes of {len(found)} program folder(s) of {name}?", o.get("--yes")): die("not deleted")
-    for x in found: shutil.rmtree(x["dir"], ignore_errors=True)
+    for x in found: rmtree_force(x["dir"])
     print(f"forgot {len(found)} program folder(s)")
 
 
@@ -2027,7 +2043,7 @@ def cmd_clone(a):
         ensure_prefix(new)
         save_conf(new, cfg)
     except BaseException:
-        shutil.rmtree(prefix_root(new), ignore_errors=True)
+        rmtree_force(prefix_root(new))
         if os.path.exists(conf_path(new)): os.unlink(conf_path(new))
         raise
     print(f"{new}: copy of {name}, prefix {tilde(private_home(new))}/.wine, settings {tilde(conf_path(new))}")
@@ -2236,6 +2252,11 @@ def need_stopped(name):
     if any(r["name"] == name for r in find_runs()): die(f"{name} is running; stop it first (winecask stop {name})")
 
 
+def warn_unsaved_overlay(name):
+    for x in overlay_folders(name):
+        if x["files"] or x["gone"]: warn(f"{tilde(x['folder'])}: {files_text(x['files'])} saved by programs will be lost (copy them first: winecask dir {name} recover)")
+
+
 def confirm(q, yes):
     if yes: return True
     try: return input(f"{q} [y/N] ").strip().lower() in ("y", "yes")
@@ -2246,21 +2267,22 @@ def cmd_reset(a):
     o, a = parse_args(a, ("--yes",))
     if len(a) != 1: die("usage: winecask reset [--yes] NAME   (deletes the Wine prefix, everything saved in its private home and in program folders; settings stay)")
     name = check_name(a[0]); load_conf(name); need_stopped(name)
+    warn_unsaved_overlay(name)
     if not confirm(f"delete everything in {tilde(private_home(name))} and the saved changes in program folders?", o.get("--yes")): die("not deleted")
-    shutil.rmtree(private_home(name), ignore_errors=True)
-    shutil.rmtree(overlay_root(name), ignore_errors=True)
-    shutil.rmtree(undo_root(name), ignore_errors=True)
+    left = [p for p in (private_home(name), overlay_root(name), undo_root(name)) if not rmtree_force(p)]
+    if left: die(f"could not delete {', '.join(tilde(p) for p in left)}")
 
 
 def cmd_remove(a):
     o, a = parse_args(a, ("--yes",))
     if len(a) != 1: die("usage: winecask remove [--yes] NAME   (reset, then forget the prefix and its settings)")
     name = check_name(a[0]); load_conf(name); need_stopped(name)
+    warn_unsaved_overlay(name)
     if not confirm(f"delete {tilde(prefix_root(name))} and the settings of {name}?", o.get("--yes")): die("not deleted")
     cfg = load_conf(name)
     for prog in cfg["programs"]: drop_menu_entry(name, prog)
     if os.path.exists(os.path.join(desktop_dir(), f"winecask-{name}.desktop")): cmd_desktop(["--remove", name])
-    shutil.rmtree(prefix_root(name), ignore_errors=True)
+    if not rmtree_force(prefix_root(name)): die(f"could not delete all of {tilde(prefix_root(name))}; the settings of {name} are kept, so remove can be run again")
     os.unlink(conf_path(name))
     print(f"removed {name}")
 
@@ -2434,7 +2456,7 @@ def cmd_import(a):
             for f in BOTTLE_FILES:
                 if os.path.isfile(f"{root}/{f}"): shutil.copy2(f"{root}/{f}", f"{dst}/{f}")
         except BaseException:
-            shutil.rmtree(prefix_root(name), ignore_errors=True)
+            rmtree_force(prefix_root(name))
             if os.path.exists(conf_path(name)): os.unlink(conf_path(name))
             raise
     print(f"imported {a[0]} as {name} ({len(cfg['programs'])} saved program(s)), prefix {tilde(private_home(name))}/.wine")
