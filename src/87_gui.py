@@ -457,6 +457,13 @@ def gui_load():
             f.connect("setup", setup); f.connect("bind", bind)
             return f
 
+        def whole_value_factory(self, row):
+            # The default value label ellipsizes next to a long subtitle; this one never does.
+            f = Gtk.SignalListItemFactory()
+            f.connect("setup", lambda _f, item: item.set_child(Gtk.Label()))
+            f.connect("bind", lambda _f, item: item.get_child().set_label(item.get_item().get_string()))
+            row.set_factory(f); row.set_list_factory(self.full_name_factory(row))
+
         def fill_runners(self, current):
             labels, self.runner_values, sel = runner_choices(current)
             self.runner_row.set_model(Gtk.StringList.new(labels)); self.runner_row.set_selected(sel)
@@ -726,16 +733,19 @@ def gui_load():
             args = Adw.EntryRow(title="Arguments", text=p["args"], show_apply_button=True); args.connect("apply", lambda r: self.set_program_field(name, "args", r.get_text().strip())); g.add(args)
             for key, title, sub in (x for x in GUI_RUN_SWITCHES if x[0] in PROGRAM_SWITCHES):
                 row = Adw.ComboRow(title=title, subtitle=sub, model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
+                self.whole_value_factory(row)
                 row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); g.add(row)
             perms = Adw.ExpanderRow(title="Sandbox permissions", subtitle="Same as prefix follows the prefix's setting"); g.add(perms)
             for key, title in (("net", "Network"), ("gpu", "GPU"), ("sound", "Sound"), ("hidraw", "Raw controllers"), ("usb", "USB devices"), ("webcam", "Webcams"), ("print", "Printing")):
                 row = Adw.ComboRow(title=title, subtitle=SETTINGS_HELP[key].partition(": ")[2], model=Gtk.StringList.new([f"Same as prefix ({'on' if cfg[key] else 'off'})", "On", "Off"]), selected=("", "1", "0").index(p[key]))
+                self.whole_value_factory(row)
                 row.connect("notify::selected", lambda r, _p, key=key: self.set_program_field(name, key, ("", "1", "0")[r.get_selected()])); perms.add_row(row)
             for key, title, vals in (("display", "Display", GUI_DISPLAYS), ("sync", "Synchronization", SYNC_MODES), ("winver", "Windows version", WINVERS)):
                 row = Adw.ComboRow(title=title, model=Gtk.StringList.new([f"Same as prefix ({cfg[key] or 'default'})", *vals]), selected=vals.index(p[key]) + 1 if p[key] in vals else 0)
                 row.connect("notify::selected", lambda r, _p, key=key, vals=vals: self.set_program_field(name, key, "" if r.get_selected() == 0 else vals[r.get_selected() - 1])); g.add(row)
             cats = list(PROGRAM_CATEGORIES)
             row = Adw.ComboRow(title="Menu category", subtitle="Where its application menu entry is listed", model=Gtk.StringList.new(["Wine (default)", *(PROGRAM_CATEGORIES[c] or "Other" for c in cats)]), selected=cats.index(p["category"]) + 1 if p["category"] else 0)
+            self.whole_value_factory(row)
             row.connect("notify::selected", lambda r, _p: self.set_program_field(name, "category", "" if r.get_selected() == 0 else cats[r.get_selected() - 1])); g.add(row)
             for key, title in (("winedebug", "WINEDEBUG"), ("workdir", "Start in folder")):
                 row = Adw.EntryRow(title=title, text=p[key], show_apply_button=True)
