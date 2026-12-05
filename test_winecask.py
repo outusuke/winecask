@@ -2034,11 +2034,11 @@ class Gui(unittest.TestCase):
         w = self.win
         self.assertEqual(sorted(r.get_name() for r in iter_rows(w.plist)), S.gui_prefixes())
         self.select("gui1"); self.assertEqual(w.cur, "gui1")
-        w.rows["net"].set_active(True); self.assertTrue(S.load_conf("gui1")["net"])
+        w.rows["net"].set_active(False); self.assertFalse(S.load_conf("gui1")["net"])
         w.display.set_selected(2); self.assertEqual(S.load_conf("gui1")["display"], "x11")
         self.select("gui2")                                              # selecting must show gui2's settings and not write them
-        self.assertEqual(w.cur, "gui2"); self.assertFalse(w.rows["net"].get_active()); self.assertFalse(S.load_conf("gui2")["net"]); self.assertNotEqual(S.load_conf("gui2")["display"], "x11")
-        self.select("gui1"); self.assertTrue(w.rows["net"].get_active())
+        self.assertEqual(w.cur, "gui2"); self.assertTrue(w.rows["net"].get_active()); self.assertTrue(S.load_conf("gui2")["net"]); self.assertNotEqual(S.load_conf("gui2")["display"], "x11")
+        self.select("gui1"); self.assertFalse(w.rows["net"].get_active())
 
     def test_2_bad_names_make_nothing(self):
         before = S.gui_prefixes()
@@ -2060,12 +2060,12 @@ class Gui(unittest.TestCase):
     def test_5_rename_goes_through_the_real_command(self):
         w = self.win; S.save_conf("gui3", S.default_conf()); w.refresh()
         for bad in ("", "gui3", "bad name", "../x", "gui1"): self.assertFalse(w.rename_prefix("gui3", bad), bad)
-        self.assertTrue(w.rename_prefix("gui3", "gui4")); self.assertTrue(self.spin(lambda: "gui4" in self.mine()))
+        self.assertTrue(w.rename_prefix("gui3", "gui4")); self.assertTrue(self.spin(lambda: "gui4" in self.mine() and w.cur == "gui4"))
         self.assertEqual([n for n in self.mine() if n in ("gui3", "gui4")], ["gui4"]); self.assertEqual(w.cur, "gui4")
         w.job("remove", "--yes", "gui4", then=w.refresh); self.assertTrue(self.spin(lambda: "gui4" not in self.mine()))
 
     def test_5b_open_prefix_folder(self):
-        w = self.win; self.select("gui1"); opened, told = [], []
+        w = self.win; self.select("gui1"); opened, told = [], []; shutil.rmtree(f"{S.private_home('gui1')}/.wine", ignore_errors=True)
         real = w.open_path, w.toast; w.open_path, w.toast = opened.append, told.append
         try:
             w.open_prefix(); self.assertEqual((opened, len(told)), ([], 1))
