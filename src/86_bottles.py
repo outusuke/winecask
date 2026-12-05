@@ -136,11 +136,11 @@ def lnk_target(data):
             if not flags & bit: continue
             n = at(pos, 2); w = 2 if flags & 0x80 else 1
             text = data[pos + 2:pos + 2 + n * w].decode("utf-16-le" if w == 2 else "latin-1")
-            if bit == 0x20: args = text
+            if bit == 0x20: args = text.rstrip("\0")     # Wine counts the string's terminating NUL
             pos += 2 + n * w
     except (ValueError, IndexError): pass
     if not target:     # a link with only an ID list: pick the .exe path out of the raw bytes
-        m = re.search(rb"[A-Za-z]\x00:\x00\\\x00(?:..)+?\.\x00e\x00x\x00e\x00", data, re.S | re.I)
+        m = re.search(rb"[A-Za-z]\x00:\x00\\\x00(?:[^\x00]\x00)+?\.\x00e\x00x\x00e\x00", data, re.I)
         if m: target = m[0].decode("utf-16-le")
         else:
             m = re.search(rb"[A-Za-z]:\\[^\x00\r\n]+?\.exe", data, re.I)
@@ -158,7 +158,8 @@ def apply_shortcuts(cfg, root):
                 try:
                     with open(f"{d}/{f}", "rb") as fh: exe, args = lnk_target(fh.read(1 << 20))
                 except OSError: continue
-                if not exe or not exe.lower().endswith(".exe") or re.match(r"[A-Za-z]:\\windows\\", exe, re.I): continue
+                if not exe or not exe.lower().endswith(".exe") or re.search(r"[\x00-\x1f]", exe) or re.match(r"[A-Za-z]:\\windows\\", exe, re.I): continue
+                if re.search(r"[\x00-\x1f]", args): args = ""     # a misread arguments field would crash the launch
                 prog = program_name(f[:-4])
                 if prog in cfg["programs"] or any(p["exe"].lower() == exe.lower() for p in cfg["programs"].values()): continue
                 if set_program(cfg, prog, "exe", exe) or set_program(cfg, prog, "args", args): cfg["programs"].pop(prog, None)

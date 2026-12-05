@@ -1412,6 +1412,15 @@ Installed_Dependencies:
         self.assertEqual((p["Undertale"]["exe"], p["Undertale"]["args"], p["Bare"]["exe"]), ("C:\\GOG Games\\Undertale\\UNDERTALE.exe", "-windowed", "C:\\Games\\bare.exe"))
         self.assertEqual(sorted(p), ["Bare", "Old-Game", "Tool", "Undertale"])
 
+    def test_shortcut_with_garbled_arguments_keeps_the_program(self):
+        menu = f"{self.src}/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs"
+        os.makedirs(menu)
+        for f, args in (("Odd", "a\0b"), ("Nul", "-tab about\0")):
+            with open(f"{menu}/{f}.lnk", "wb") as fh: fh.write(make_lnk(f"C:\\Games\\{f}.exe", args))
+        self.assertEqual(quiet(S.cmd_import, ["--no-init", self.src, "bt9"])[0], 0)
+        p = S.load_conf("bt9")["programs"]
+        self.assertEqual((p["Odd"]["exe"], p["Odd"]["args"], p["Nul"]["args"]), ("C:\\Games\\Odd.exe", "", "-tab about"))
+
     def test_default_name_and_missing_runner(self):
         with open(f"{self.src}/bottle.yml", "w") as fh: fh.write(self.YML.replace("bt-r", "soda-9"))
         code, _, err = quiet(S.cmd_import, ["--no-init", self.src])
