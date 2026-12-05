@@ -1923,6 +1923,8 @@ class Desktop(unittest.TestCase):
             self.assertEqual(S.prefix_mimes("mt", "C:\\windows\\system32\\notepad.exe"), ["text/plain"])
             self.assertEqual(S.prefix_mimes("mt", "c:/windows/system32/NOTEPAD.EXE"), ["text/plain"])
             self.assertEqual(S.prefix_mimes("mt", "notepad"), ["text/plain"])
+            self.assertEqual(S.prefix_mimes("mt", "C:\\windows\\notepad.exe"), ["text/plain"])
+            self.assertEqual(S.prefix_mimes("mt", f"{S.private_home('mt')}/.wine/drive_c/Program Files/Windows NT/Accessories/wordpad.exe"), ["application/rtf"])
             self.assertEqual(S.prefix_mimes("mt", "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe"), ["application/rtf"])
             self.assertEqual(S.prefix_mimes("mt", "C:\\other\\notepad.exe"), [])
             self.assertEqual(S.prefix_mimes("none", "C:\\g.exe"), [])

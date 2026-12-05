@@ -2098,11 +2098,17 @@ def host_mimes():
 
 def prefix_mimes(name, exe):
     keys = class_entries(name)
-    want = exe.lower().replace("\\", "/")
+    drive = f"{private_home(name)}/.wine/drive_c/".lower()
+
+    def plain(p):
+        p = p.lower().replace("\\", "/")
+        if p.startswith(drive): p = "c:/" + p[len(drive):]
+        return re.sub(r"^(c:/windows)/(?:system32|syswow64)/", r"\1/", p)      # Wine keeps notepad in both folders
+    want = plain(exe)
 
     def opens(cmd):
         m = re.match(r'\s*(?:"([^"]*)"|(\S+))', cmd)
-        got = ((m[1] or m[2]) if m else "").lower().replace("\\", "/")
+        got = plain((m[1] or m[2]) if m else "")
         return got == want or ("/" not in want and got.rsplit("/", 1)[-1] in (want, want + ".exe"))
     # only the open verb: the print and edit verbs name the same programs
     ids = {k.split("\\")[0] for k, v in keys.items() if k.endswith("\\shell\\open\\command") and opens(v.get("", ""))}
