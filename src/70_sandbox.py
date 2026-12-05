@@ -68,7 +68,7 @@ def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait, hu
     return env
 
 
-def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, files=(), dirs=(), net=None, environ=None, seccomp_fd="FD", wait=True, bwrap="bwrap", seccomp=True, cwd=None, pre=None):
+def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, files=(), dirs=(), docs=(), net=None, environ=None, seccomp_fd="FD", wait=True, bwrap="bwrap", seccomp=True, cwd=None, pre=None):
     """-> (argv, notes). command: the program and its arguments (wine ..., winetricks ..., or a shell). seccomp_fd: the number of the open filter file. pre: a shell command run first, inside."""
     p = PROFILES[profile]
     environ = os.environ if environ is None else environ
@@ -126,6 +126,7 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     for r in dedupe(ro): a += ["--ro-bind", r, r]
     for r in cfg["share"]:
         if r in present: a += ["--bind", r, r]
+    for f in dedupe(docs): a += ["--bind", f, f]      # only the file the person picked, not its folder
     hud = bool(cfg["mangohud"]) and profile == "run"
     if hud and host.get("mangohud_conf"): a += ["--ro-bind", host["mangohud_conf"], f"{rt}/MangoHud.conf"]
     gm = gamemode_on(cfg, profile, host)

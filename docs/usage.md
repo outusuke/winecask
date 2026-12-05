@@ -44,6 +44,8 @@ Pick the build with `winecask set NAME runner BUILD` or in the GUI (Settings, Wi
 
 `winecask menu NAME PROGRAM` adds a saved program to the application menu (`--remove` undoes it). The GUI has a grid button for it. The entry uses the program's own icon when `wrestool` and `icotool` (the icoutils package) are installed. Otherwise it uses Wine's generic one.
 
+The entry also appears in your file manager's Open With for the file types the prefix's registry says the program opens (Notepad: `.txt`, WordPad: `.rtf`). Run `winecask menu NAME PROGRAM` again after installing something that registers more types. `winecask open NAME PROGRAM FILE` does the same from a terminal. The program can change that one file and nothing beside it.
+
 The entry is listed under Wine unless you set a category: `winecask program NAME set PROGRAM category game` (other, office, graphics, audiovideo, development, network, education, system).
 
 ## Other commands

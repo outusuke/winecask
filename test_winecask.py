@@ -927,6 +927,15 @@ class Commands(unittest.TestCase):
         self.assertEqual(S.load_conf("r1")["sync"], "auto")
         for bad in (["--sync", "x"], ["--dxvk", "2"], ["--mangohud", "2"], ["--gamemode", "2"], ["--env", "bad"], ["--env"]): self.assertEqual(quiet(S.cmd_run, ["--dry-run", *bad, "r1", "winecfg"])[0], 1, bad)
 
+    def test_open_hands_the_file_to_the_program(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "op"]); quiet(S.cmd_program, ["op", "add", "g", "C:\\g.exe", "-x"])
+        doc = f"{tempfile.mkdtemp(dir=TMP)}/a b.txt"; open(doc, "w").close()
+        out = quiet(S.cmd_open, ["--dry-run", "op", "g", doc])[1]
+        self.assertIn(f"--bind '{doc}' '{doc}'", out); self.assertTrue(out.strip().endswith(S.shlex.quote(S.wine_path(doc))), out); self.assertNotIn("g.exe' -x", out)
+        self.assertEqual(S.wine_path("/a/b.txt"), "Z:\\a\\b.txt")
+        out = quiet(S.cmd_open, ["--dry-run", "op", "g"])[1]; self.assertTrue(out.strip().endswith("'C:\\g.exe' -x"), out); self.assertNotIn("a b.txt", out)
+        for call in (["op", "g", f"{doc}.missing"], ["op", "nope", doc], ["op"]): self.assertEqual(quiet(S.cmd_open, ["--dry-run", *call])[0], 1, call)
+
     def test_programs_and_launch(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pg"]); d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/game.exe"; open(exe, "w").close()
         self.assertEqual(quiet(S.cmd_program, ["pg", "add", "g", exe, "-windowed", "-w", "1 2"])[0], 0)
@@ -1790,7 +1799,7 @@ class Desktop(unittest.TestCase):
         self.assertEqual(read(f"{S.private_home('rn2')}/keep"), "k"); self.assertEqual(read(f"{S.prefix_root('rn2')}/machine-id"), mid)
         self.assertFalse(os.path.exists(S.menu_path("rn1", "g"))); self.assertFalse(os.path.exists(icon)); self.assertTrue(os.path.exists(icon.replace("rn1", "rn2")))
         text = read(S.menu_path("rn2", "g"))
-        self.assertEqual(self.exec_args(text)[-3:], ["launch", "rn2", "g"]); self.assertIn("Icon=winecask-rn2--g\n", text); self.assertIn("Categories=Game;", text); self.assertIn("rn2 sandbox", text)
+        self.assertEqual(self.exec_args(text)[-4:], ["open", "rn2", "g", "%f"]); self.assertIn("Icon=winecask-rn2--g\n", text); self.assertIn("Categories=Game;", text); self.assertIn("rn2 sandbox", text)
         self.assertFalse(os.path.exists(S.menu_path("rn2", "h")))
         opener = os.path.join(S.desktop_dir(), "winecask-rn2.desktop")
         self.assertEqual(self.exec_args(read(opener))[-3:], ["run", "rn2", "%f"]); self.assertFalse(os.path.exists(os.path.join(S.desktop_dir(), "winecask-rn1.desktop")))
@@ -1894,13 +1903,49 @@ class Desktop(unittest.TestCase):
         quiet(S.cmd_program, ["ct", "set", "g", "category", "other"]); self.assertNotIn("Categories", open(f).read())
         quiet(S.cmd_program, ["ct", "set", "g", "category", "default"]); self.assertIn("Categories=X-Wine;\n", open(f).read())
 
+    def registry(self, name):
+        w = f"{S.private_home(name)}/.wine"; os.makedirs(w, exist_ok=True)
+        with open(f"{w}/system.reg", "w") as f:
+            f.write("\n".join([
+                r'[Software\\Classes\\.txt] 1', r'@="txtfile"', r'"Content Type"="text/plain"', "",
+                r'[Software\\Classes\\.rtf] 1', r'@="rtffile"', "",
+                r'[Software\\Classes\\.vbs] 1', r'@="VBSFile"', "",
+                r'[Software\\Classes\\txtfile\\shell\\open\\command] 1', r'@="\"C:\\windows\\system32\\notepad.exe\" \"%1\""', "",
+                r'[Software\\Classes\\txtfile\\shell\\print\\command] 1', r'@="\"C:\\windows\\system32\\notepad.exe\" /p \"%1\""', "",
+                r'[Software\\Classes\\rtffile\\shell\\open\\command] 1', r'@="\"C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe\" \"%1\""', "",
+                r'[Software\\Classes\\VBSFile\\Shell\\Edit\\Command] 1', r'@="\"C:\\windows\\system32\\notepad.exe\" %1"', ""]))
+
+    def test_menu_entry_lists_the_types_the_registry_says_it_opens(self):
+        S.save_conf("mt", S.default_conf()); self.registry("mt")
+        shared = tempfile.mkdtemp(dir=TMP); os.makedirs(f"{shared}/mime"); old = os.environ.get("XDG_DATA_DIRS"); os.environ["XDG_DATA_DIRS"] = shared
+        with open(f"{shared}/mime/globs2", "w") as f: f.write("# comment\n50:application/rtf:*.rtf\n30:text/x-other:*.rtf\n50:text/x-vbs:*.vbs\n")
+        try:
+            self.assertEqual(S.prefix_mimes("mt", "C:\\windows\\system32\\notepad.exe"), ["text/plain"])
+            self.assertEqual(S.prefix_mimes("mt", "c:/windows/system32/NOTEPAD.EXE"), ["text/plain"])
+            self.assertEqual(S.prefix_mimes("mt", "notepad"), ["text/plain"])
+            self.assertEqual(S.prefix_mimes("mt", "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe"), ["application/rtf"])
+            self.assertEqual(S.prefix_mimes("mt", "C:\\other\\notepad.exe"), [])
+            self.assertEqual(S.prefix_mimes("none", "C:\\g.exe"), [])
+            quiet(S.cmd_program, ["mt", "add", "np", "C:\\windows\\system32\\notepad.exe"]); quiet(S.cmd_program, ["mt", "add", "g", "C:\\g.exe"])
+            code, out, err = quiet(S.cmd_menu, ["mt", "np"]); self.assertEqual(code, 0, err); self.assertIn("Open With for: text/plain", out)
+            self.assertIn("MimeType=text/plain;\n", read(S.menu_path("mt", "np")))
+            quiet(S.cmd_menu, ["mt", "g"]); self.assertNotIn("MimeType", read(S.menu_path("mt", "g")))
+        finally:
+            if old is None: os.environ.pop("XDG_DATA_DIRS", None)
+            else: os.environ["XDG_DATA_DIRS"] = old
+
+    def test_rename_keeps_the_types_of_a_menu_entry(self):
+        S.save_conf("mr", S.default_conf()); self.registry("mr")
+        quiet(S.cmd_program, ["mr", "add", "np", "notepad.exe"]); quiet(S.cmd_menu, ["mr", "np"])
+        self.assertEqual(quiet(S.cmd_rename, ["mr", "mr2"])[0], 0); self.assertIn("MimeType=text/plain;\n", read(S.menu_path("mr2", "np")))
+
     def test_menu_entry_for_a_saved_program(self):
         S.save_conf("mn", S.default_conf()); quiet(S.cmd_program, ["mn", "add", "g", "C:\\g.exe", "-x"])
         f = f"{self.xdg}/applications/winecask-mn--g.desktop"
         self.assertEqual(quiet(S.cmd_menu, ["--dry-run", "mn", "g"])[0], 0); self.assertFalse(os.path.exists(f))
         code, out, err = quiet(S.cmd_menu, ["mn", "g"]); self.assertEqual(code, 0, err)
         with open(f) as fh: text = fh.read()
-        self.assertEqual(self.exec_args(text)[2:], ["launch", "mn", "g"]); self.assertNotIn("NoDisplay", text)
+        self.assertEqual(self.exec_args(text)[2:], ["open", "mn", "g", "%f"]); self.assertNotIn("NoDisplay", text)
         v = shutil.which("desktop-file-validate")
         if v: self.assertEqual(subprocess.run([v, f], capture_output=True, text=True).returncode, 0)
         self.assertEqual(quiet(S.cmd_menu, ["mn", "nope"])[0], 1)

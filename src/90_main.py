@@ -4,6 +4,7 @@
 USAGE = """winecask create [--runner R] [--no-init] NAME   make a prefix: settings, a private home, a Wine prefix
 winecask run [options] NAME EXE                  play: controllers on, network as the prefix's net setting says
 winecask launch [options] NAME PROGRAM [ARGS]    run a program saved with 'program' (ARGS replace the saved ones)
+winecask open [options] NAME PROGRAM [FILE]      a saved program opens a file of yours (the Open With entry of 'menu' does this)
 winecask program NAME list | add PROG EXE [ARGS] | set PROG args|workdir|dir|env|share|share_ro VALUE | set PROG net|gpu|sound|hidraw|usb|webcam|print|dxvk|vkd3d|mangohud|gamemode 0|1|default | remove PROG   saved programs of a prefix
 winecask dir [--yes] NAME list | recover | clear [FOLDER]   what programs saved in their own folders (--dir): copy it into the real folder, or discard it
 winecask clone NAME NEW                          copy a prefix with its settings and saved programs under a new name
@@ -28,9 +29,9 @@ winecask runner add ARCHIVE|URL|SOURCE:FILE [NAME]   unpack a Wine build; a link
 winecask runner remove [--yes] NAME              delete a Wine build; refused while a prefix uses it
 winecask diagnose [LOGFILE]                       list the DLLs and libraries a Wine log says are missing, plugins and the module of a crash address, with install commands
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
---dry-run (create, run, launch, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
+--dry-run (create, run, launch, open, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "clone": cmd_clone, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "open": cmd_open, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "clone": cmd_clone, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "rename": cmd_rename, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
 
 
@@ -45,7 +46,7 @@ Needs the winetricks script on PATH (see: winecask doctor)."""
 
 
 RUN_HELP = """
-options of run and launch, for this run only:
+options of run, launch and open, for this run only:
   --net | --no-net    network on or off          --dir     start in the program's folder; its saves go to the prefix
   --no-dir            don't, even if dir is set
   --env KEY=VALUE     add a variable (repeat)    --sync M  auto, ntsync, esync, fsync or off
@@ -59,7 +60,7 @@ The prefix's pre_launch command runs inside the sandbox; if it fails the program
 
 def command_help(cmd):
     lines = [l for l in USAGE.splitlines() if l.startswith(f"winecask {cmd} ") or l.startswith(f"winecask {cmd}\t")]
-    return "\n".join(lines or [USAGE]) + (TRICKS_HELP if cmd == "tricks" else RUN_HELP if cmd in ("run", "launch") else "")
+    return "\n".join(lines or [USAGE]) + (TRICKS_HELP if cmd == "tricks" else RUN_HELP if cmd in ("run", "launch", "open") else "")
 
 
 def main(argv=None):

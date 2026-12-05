@@ -181,7 +181,7 @@ def stop_gamemode_bus(p, r):
     except subprocess.TimeoutExpired: p.kill(); p.wait()
 
 
-def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=(), dirs=(), wait=True, cwd=None, pre=None):
+def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=(), dirs=(), docs=(), wait=True, cwd=None, pre=None):
     """Build the bubblewrap command for the prefix and run it (or print it for --dry-run). Returns the exit status."""
     if os.environ.get("WINECASK_ACTIVE"): die("already inside an winecask sandbox")
     dry = o.get("--dry-run")
@@ -200,7 +200,7 @@ def run_sandbox(name, cfg, profile, command, o, *, wine=None, share=None, files=
     if not dry: ensure_prefix(name)
     if host.get("overlay") and not dry:
         for d in dedupe(dirs): ensure_overlay(name, d)
-    argv, notes = sandbox(name, cfg, profile, command, host=host, wine=wine, runner_share=share, files=files, dirs=dirs, net=net, wait=wait and not o.get("--no-wait"), bwrap=bwrap, cwd=cwd, pre=pre)
+    argv, notes = sandbox(name, cfg, profile, command, host=host, wine=wine, runner_share=share, files=files, dirs=dirs, docs=docs, net=net, wait=wait and not o.get("--no-wait"), bwrap=bwrap, cwd=cwd, pre=pre)
     for n in notes: warn(n)
     if dry:
         print(shlex.join(argv)); return 0
@@ -258,13 +258,13 @@ def apply_winver(name, cfg, wine, share):
     else: write_atomic(winver_marker(name), want + "\n")
 
 
-def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None):
+def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None, docs=()):
     cfg = cfg or load_conf(name)
     wine, share = need_wine(cfg)
     if profile == "run" and cfg["sound"] and not wine_audio_driver(wine): warn(f"{wine} has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv")
     if profile == "run" and wine_32bit_problem(wine): warn(f"{wine}: {wine_32bit_problem(wine)}")
     if cfg["winver"] and not o.get("--dry-run"): apply_winver(name, cfg, wine, share)
-    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, cwd=dirs[0] if dirs else None,
+    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, docs=docs, cwd=dirs[0] if dirs else None,
                        pre=cfg["pre_launch"] if profile == "run" else None)
 
 
@@ -312,6 +312,25 @@ def cmd_launch(a):
     if not prog: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
     cmd, files, dirs = target_shares(prog["exe"], want_dir(o, prog["dir"] == "1" or cfg["dir"]))
     sys.exit(prefix_run(name, "run", cmd + (a[2:] or shlex.split(prog["args"])), o, files, dirs, cfg=with_overrides(program_cfg(cfg, prog), o)))
+
+
+def wine_path(p):
+    return "Z:" + p.replace("/", "\\")
+
+
+def cmd_open(a):
+    o, a = parse_args(a, *RUN_FLAGS)
+    if len(a) < 2: die("usage: winecask open [options] NAME PROGRAM [FILE]   (a saved program opens a file of yours; without a file it starts like launch)")
+    name = check_name(a[0])
+    cfg = load_conf(name)
+    prog = cfg["programs"].get(a[1])
+    if not prog: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
+    docs = [os.path.abspath(f) for f in a[2:]]
+    for f in docs:
+        if not os.path.isfile(f): die(f"no such file: {f}")
+    cmd, files, dirs = target_shares(prog["exe"], want_dir(o, prog["dir"] == "1" or cfg["dir"]))
+    args = [wine_path(f) for f in docs] or shlex.split(prog["args"])
+    sys.exit(prefix_run(name, "run", cmd + args, o, files, dirs, cfg=with_overrides(program_cfg(cfg, prog), o), docs=docs))
 
 
 def cmd_install(a):
@@ -553,11 +572,67 @@ def install_icon(name, prog, exe):
     return f"winecask-{name}--{prog}", ""
 
 
-def program_desktop_text(name, prog, script, icon="wine", category=""):
-    ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} launch {desktop_quote(name)} {desktop_quote(prog)}".replace("\\", "\\\\")
+def program_desktop_text(name, prog, script, icon="wine", category="", mimes=()):
+    ex = f"{desktop_quote(sys.executable)} {desktop_quote(script)} open {desktop_quote(name)} {desktop_quote(prog)} %f".replace("\\", "\\\\")
     cat = PROGRAM_CATEGORIES.get(category, "X-Wine")
     cats = f"Categories={cat};\n" if cat else ""
-    return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\n{cats}StartupNotify=true\n"
+    types = f"MimeType={';'.join(mimes)};\n" if mimes else ""
+    return f"[Desktop Entry]\nType=Application\nName={prog}\nComment=Runs in the {name} sandbox\nExec={ex}\nIcon={icon}\nTerminal=false\n{cats}{types}StartupNotify=true\n"
+
+
+def class_entries(name):
+    out = {}
+    for f in ("system.reg", "user.reg"):
+        try: fh = open(f"{private_home(name)}/.wine/{f}", errors="replace")
+        except OSError: continue
+        with fh:
+            cur = None
+            for line in fh:
+                if line.startswith("["):
+                    m = re.match(r"\[Software\\\\Classes\\\\(.+?)\](?: \d+)?\s*$", line, re.I)
+                    k = m[1].replace("\\\\", "\\").lower() if m else ""
+                    keep = k.endswith("\\shell\\open\\command") or (k.startswith(".") and "\\" not in k)
+                    cur = out.setdefault(k, {}) if keep else None
+                elif cur is not None:
+                    m = re.match(r'(@|"[^"]+")="(.*)"\s*$', line)
+                    if m: cur["" if m[1] == "@" else m[1][1:-1]] = re.sub(r"\\(.)", r"\1", m[2])
+    return out
+
+
+def host_mimes():
+    dirs = [os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    best = {}
+    for d in dirs:
+        try: fh = open(f"{d}/mime/globs2", errors="replace")
+        except OSError: continue
+        with fh:
+            for line in fh:
+                w, _, rest = line.partition(":")
+                t, _, g = rest.strip().partition(":")
+                g = g.split(":")[0].lower()
+                if w.isdigit() and g.startswith("*.") and int(w) > best.get(g[1:], (-1,))[0]: best[g[1:]] = (int(w), t)
+    return {e: v[1] for e, v in best.items()}
+
+
+def prefix_mimes(name, exe):
+    keys = class_entries(name)
+    want = exe.lower().replace("\\", "/")
+
+    def opens(cmd):
+        m = re.match(r'\s*(?:"([^"]*)"|(\S+))', cmd)
+        got = ((m[1] or m[2]) if m else "").lower().replace("\\", "/")
+        return got == want or ("/" not in want and got.rsplit("/", 1)[-1] in (want, want + ".exe"))
+    # only the open verb: the print and edit verbs name the same programs
+    ids = {k.split("\\")[0] for k, v in keys.items() if k.endswith("\\shell\\open\\command") and opens(v.get("", ""))}
+    found, system = set(), None
+    for k, v in keys.items():
+        if not k.startswith(".") or v.get("", "").lower() not in ids: continue
+        t = v.get("Content Type", "").lower()
+        if "/" not in t:
+            system = host_mimes() if system is None else system
+            t = system.get(k, "")
+        if t: found.add(t)
+    return sorted(found)
 
 
 def drop_menu_entry(name, prog):
@@ -580,12 +655,14 @@ def cmd_menu(a):
     if a[1] not in cfg["programs"]: die(f"no program '{a[1]}' in {name} (winecask program {name} list)")
     path, script = menu_path(name, a[1]), os.path.realpath(__file__)
     cat = cfg["programs"][a[1]]["category"]
-    if o.get("--dry-run"): print(f"# {path}\n{program_desktop_text(name, a[1], script, category=cat)}", end=""); return
+    mimes = prefix_mimes(name, cfg["programs"][a[1]]["exe"])
+    if o.get("--dry-run"): print(f"# {path}\n{program_desktop_text(name, a[1], script, category=cat, mimes=mimes)}", end=""); return
     icon, why = install_icon(name, a[1], cfg["programs"][a[1]]["exe"])
-    text = program_desktop_text(name, a[1], script, icon, cat)
+    text = program_desktop_text(name, a[1], script, icon, cat, mimes)
     os.makedirs(desktop_dir(), exist_ok=True)
     write_atomic(path, text)
     print(f"wrote {tilde(path)}")
+    if mimes: print(f"Open With for: {', '.join(mimes)}")
     if why: print(f"generic icon: {why}")
     if shutil.which("update-desktop-database"): subprocess.run(["update-desktop-database", desktop_dir()], check=False)
 
@@ -728,7 +805,7 @@ def move_menu_entries(name, new, cfg):
         if not os.path.exists(old): continue
         icons = icon_files(name, prog)
         for f in icons: os.rename(f, os.path.join(os.path.dirname(f), f"winecask-{new}--{prog}.png"))
-        write_atomic(menu_path(new, prog), program_desktop_text(new, prog, script, f"winecask-{new}--{prog}" if icons else "wine", p["category"]))
+        write_atomic(menu_path(new, prog), program_desktop_text(new, prog, script, f"winecask-{new}--{prog}" if icons else "wine", p["category"], prefix_mimes(new, p["exe"])))
         os.unlink(old)
     old, path = os.path.join(desktop_dir(), f"winecask-{name}.desktop"), os.path.join(desktop_dir(), f"winecask-{new}.desktop")
     if os.path.exists(old):
