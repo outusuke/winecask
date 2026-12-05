@@ -1259,8 +1259,9 @@ class Commands(unittest.TestCase):
 
     def test_troubleshoot_rows_from_the_diagnose_output(self):
         rows = S.diagnose_rows(["winecask: running", "log: ~/x.log", "missing system library libfoo.so.1: sudo dnf install 'libfoo.so.1'  (64-bit: 'libfoo.so.1()(64bit)')",
-                                "check system library libXrandr.so.2: sudo dnf install 'libXrandr.so.2'  (64-bit: x)", "2 DLL(s) loaded from outside Windows' own folders (mods or plugins): a.asi", "err: x y"])
-        self.assertEqual(rows[0][0], "WARN"); self.assertIn(("NOTE", "libXrandr.so.2 may be missing"), rows); self.assertIn(("NOTE", "to fix: sudo dnf install 'libXrandr.so.2'"), rows)
+                                "check system library libXrandr.so.2: sudo dnf install 'libXrandr.so.2'  (64-bit: 'libXrandr.so.2()(64bit)')", "2 DLL(s) loaded from outside Windows' own folders (mods or plugins): a.asi", "err: x y"])
+        self.assertEqual(rows[0][0], "WARN"); self.assertIn(("NOTE", "libXrandr.so.2 may be missing"), rows); self.assertIn(("NOTE", "to fix (32-bit): sudo dnf install 'libXrandr.so.2'"), rows)
+        self.assertIn(("NOTE", "to fix (64-bit): sudo dnf install 'libXrandr.so.2()(64bit)'"), rows)
         self.assertTrue(all("winecask: running" not in t for _, t in rows)); self.assertEqual(rows[-1], ("NOTE", "Full log: ~/x.log"))
         self.assertEqual(S.diagnose_rows(["log: x", "nothing recognised as a problem in the log"]), [("NOTE", "Full log: x")])
         self.assertEqual(S.doctor_copy_text([("WARN", "a"), ("OK", "b")]), "WARN  a\nOK    b")

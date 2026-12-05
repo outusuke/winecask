@@ -79,8 +79,10 @@ def diagnose_rows(lines):
         m = re.match(r"check system library (\S+?): (.*)", l)
         if m:
             rows.append(("NOTE", f"{m[1]} may be missing"))
-            cmd = m[2].split("  ")[0]
-            if cmd.startswith(("sudo ", "apt-file ", "pacman ", "zypper ", "dnf ")): rows.append(("NOTE", f"to fix: {cmd}"))
+            cmd, alt = m[2].split("  ")[0], re.search(r"\(64-bit: (.+?)\)$", m[2])
+            if cmd.startswith(("sudo ", "apt-file ", "pacman ", "zypper ", "dnf ")):
+                if alt: rows.append(("NOTE", f"to fix (64-bit): sudo dnf install {alt[1]}"))
+                rows.append(("NOTE", f"to fix (32-bit): {cmd}" if alt else f"to fix: {cmd}"))
         elif l and not l.startswith("nothing recognised"):
             rows.append(("WARN" if l.startswith(DIAGNOSE_WARN) else "NOTE", l))
     if at >= 0: rows.append(("NOTE", f"Full log: {lines[at][5:].strip()}"))
