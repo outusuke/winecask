@@ -16,7 +16,7 @@ winecask gui
 
 - Your home is replaced by an empty one per prefix (`~/.local/share/winecask/prefixes/NAME/home`). `/mnt`, `/media`, `/srv`, `/root`, logs and secrets like `/etc/shadow` are blanked; the rest of the system is read-only.
 - Own machine id, a clean environment, and a built-in syscall filter. No user namespaces inside.
-- No network unless the prefix or `--net` allows it.
+- Programs you play have network by default (`winecask set NAME net 0` turns it off for a prefix); installers get none unless `--net` allows it.
 - Only your display's X11 cookie is passed, not `.Xauthority`.
 - Extra access is opt-in per prefix: `share` / `share_ro` folders, `dir`, `hidraw`, `usb`, `webcam`, `print`, `gamemode`, `allow_syscall`. `winecask show` lists it.
 

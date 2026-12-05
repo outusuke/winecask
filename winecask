@@ -59,7 +59,7 @@ HIDE_FILES = ("/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/sudoers", "/e
 HIDE_SYS = "/sys/devices/virtual/dmi/id"       # serial numbers of the machine
 
 # Prefix settings (key=value files in ~/.config/winecask/NAME.conf).
-SCALARS = {"net": False, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False, "mangohud": False, "gamemode": False}
+SCALARS = {"net": True, "gpu": True, "sound": True, "hidraw": False, "usb": False, "compat32": True, "webcam": False, "print": False, "dir": False, "dxvk": False, "vkd3d": False, "mangohud": False, "gamemode": False}
 LISTS = ("share", "share_ro", "allow_syscall", "setenv")
 SYNC_MODES = ("auto", "ntsync", "esync", "fsync", "off")
 WINVERS = ("win11", "win10", "win81", "win8", "win7", "vista", "win2008r2", "win2008", "win2003", "winxp", "win2k", "winme", "win98", "win95", "nt40")
@@ -86,7 +86,7 @@ PROGRAM_TEXTS = {"exe": r"[^\n#]+", "args": r"[^\n#]*", "workdir": WORKDIR_RE, "
 RUN_FLAGS = (("--net", "--no-net", "--dry-run", "--dir", "--no-dir", "--no-wait", "--no-pre"), ("--sync", "--dxvk", "--vkd3d", "--mangohud", "--gamemode", "--debug"), ("--env",))
 OVERRIDE_KEYS = {"--sync": "sync", "--dxvk": "dxvk", "--vkd3d": "vkd3d", "--mangohud": "mangohud", "--gamemode": "gamemode", "--debug": "winedebug"}
 SETTINGS_HELP = {
-    "net": "0/1: network while playing (installs have none, winetricks has it)",
+    "net": "0/1: network while playing, on by default (installs have none, winetricks has it)",
     "gpu": "0/1: GPU devices (/dev/dri, NVIDIA)",
     "sound": "0/1: PipeWire / PulseAudio sockets",
     "hidraw": "0/1: /dev/hidraw* for pads that Wine reads raw (PlayStation, Switch...). Also exposes raw keyboards: only for games you trust",

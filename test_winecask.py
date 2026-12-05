@@ -311,17 +311,18 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(self.p(host=fake_host(overlay=True))[1], [])
 
     def test_profiles(self):
-        run, inst, tricks = self.p("run")[0], self.p("install")[0], self.p("tricks")[0]
+        run, inst, tricks = self.p("run", {"net": False})[0], self.p("install")[0], self.p("tricks")[0]
         self.assertTrue(has(run, "--dev-bind", "/dev/input", "/dev/input")); self.assertTrue(has(run, "--ro-bind", "/run/udev", "/run/udev"))
         for a in (inst, tricks): self.assertNotIn("/dev/input", a)
         for a in (run, inst, tricks): self.assertTrue(has(a, "--dev-bind", "/dev/ntsync", "/dev/ntsync")); self.assertTrue(has(a, "--dev-bind", "/dev/dri", "/dev/dri"))
         self.assertNotIn("--share-net", run); self.assertNotIn("--share-net", inst); self.assertIn("--share-net", tricks)
         self.assertTrue(has(run, "--tmpfs", "/sys/class/net")); self.assertNotIn("/sys/class/net", tricks)
+        self.assertIn("--share-net", self.p("run")[0])
 
     def test_resolver_stub_is_visible_only_with_network(self):
         h = fake_host(resolve="/run/systemd/resolve")
         self.assertTrue(has(self.p("tricks", host=h)[0], "--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"))
-        self.assertNotIn("/run/systemd/resolve", self.p("run", host=h)[0])
+        self.assertNotIn("/run/systemd/resolve", self.p("run", {"net": False}, host=h)[0])
 
     def test_net_setting_and_override(self):
         self.assertIn("--share-net", self.p("run", {"net": True})[0])
@@ -945,13 +946,13 @@ class Commands(unittest.TestCase):
             self.assertEqual(quiet(*call)[0], 1, call)
 
     def test_programs_cannot_unblock_system_calls(self):
-        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pw"]); quiet(S.cmd_program, ["pw", "add", "g", "C:\\g.exe"])
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pw"]); quiet(S.cmd_set, ["pw", "net", "0"]); quiet(S.cmd_program, ["pw", "add", "g", "C:\\g.exe"])
         for field, v in (("allow_syscall", "io_uring"), ("net", "2"), ("usb", "yes")): self.assertEqual(quiet(S.cmd_program, ["pw", "set", "g", field, v])[0], 1, field)
         for bad in ("/", S.HOME): self.assertEqual(quiet(S.cmd_program, ["pw", "set", "g", "share", bad])[0], 1, bad)
         self.assertNotIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pw", "g"])[1])
 
     def test_program_permissions_override_the_prefix(self):
-        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pm"]); quiet(S.cmd_program, ["pm", "add", "g", "C:\\g.exe"])
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "pm"]); quiet(S.cmd_set, ["pm", "net", "0"]); quiet(S.cmd_program, ["pm", "add", "g", "C:\\g.exe"])
         self.assertNotIn("--share-net", quiet(S.cmd_launch, ["--dry-run", "pm", "g"])[1])
         quiet(S.cmd_program, ["pm", "set", "g", "net", "1"]); quiet(S.cmd_program, ["pm", "set", "g", "sound", "0"])
         out = quiet(S.cmd_launch, ["--dry-run", "pm", "g"])[1]; self.assertIn("--share-net", out); self.assertIn("net 1", quiet(S.cmd_program, ["pm", "list"])[1])
