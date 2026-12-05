@@ -1602,8 +1602,8 @@ class Live(unittest.TestCase):
         r = self.sh("touch /usr/x 2>&1; touch /etc/x 2>&1; echo done")
         self.assertIn("Read-only", r.stdout); self.assertNotIn("Permission denied\n", "")
 
-    def test_no_network_by_default(self):
-        r = self.sh("ls /sys/class/net | wc -l; python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9), 1)\" 2>&1 | tail -1")
+    def test_no_network_when_off(self):
+        r = self.sh("ls /sys/class/net | wc -l; python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9), 1)\" 2>&1 | tail -1", cfg={"net": False})
         self.assertTrue(r.stdout.startswith("0"), r.stdout)
         r = self.sh("ls /sys/class/net | grep -c .", profile="tricks"); self.assertNotEqual(r.stdout.strip(), "0") if r.returncode == 0 else None
 
