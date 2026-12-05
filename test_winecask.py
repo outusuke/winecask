@@ -1392,10 +1392,11 @@ Installed_Dependencies:
 
     def test_dll_overrides_and_installed_programs(self):
         with open(f"{self.src}/bottle.yml", "a") as fh:
-            fh.write("DLL_Overrides:\n  d3d11: n,b\n  winemenubuilder.exe: d\nPrograms:\n  p1:\n    name: Setup Game\n    path: C:\\Games\\g.exe\n  p2:\n    name: Gone\n    path: C:\\gone.exe\n    removed: true\n")
-        self.assertEqual(quiet(S.cmd_import, ["--no-init", self.src, "bt7"])[0], 0)
+            fh.write("DLL_Overrides:\n  d3d11: n,b\n  winemenubuilder.exe: d\n  winewayland.drv: d\nPrograms:\n  p1:\n    name: Setup Game\n    path: C:\\Games\\g.exe\n  p2:\n    name: Gone\n    path: C:\\gone.exe\n    removed: true\n")
+        code, _, err = quiet(S.cmd_import, ["--no-init", self.src, "bt7"])
+        self.assertEqual(code, 0); self.assertIn("winewayland.drv", err)
         c = S.load_conf("bt7")
-        self.assertEqual(c["dll_overrides"], "d3d11=n,b;winemenubuilder.exe=d")
+        self.assertEqual(c["dll_overrides"], "winemenubuilder.exe=d;winedbg.exe=d;d3d11=n,b")
         self.assertEqual(c["programs"]["Setup-Game"]["exe"], "C:\\Games\\g.exe"); self.assertNotIn("Gone", c["programs"])
 
     def test_start_menu_shortcuts(self):

@@ -102,7 +102,11 @@ def apply_bottle(cfg, bc, notes):
     elif runner: notes.append(f"the bottle used wine build '{runner}', which is not installed here (winecask runner available); winecask set NAME runner BUILD picks one")
     ov = bc.get("DLL_Overrides")
     if isinstance(ov, dict) and ov:
-        e = set_value(cfg, "dll_overrides", ";".join(f"{k}={v}" for k, v in ov.items()))
+        keep = dict(x.split("=", 1) for x in DLL_OVERRIDES_DEFAULT.split(";"))
+        for k, v in ov.items():
+            if str(k).lower().startswith(("winewayland", "winex11")): notes.append(f"DLL override {k} not copied: the display driver follows 'winecask set NAME display'")     # Bottles turns winewayland off for its bottles
+            else: keep[k] = v
+        e = set_value(cfg, "dll_overrides", ";".join(f"{k}={v}" for k, v in keep.items()))
         if e: notes.append(f"DLL overrides not copied: {e}")
     for section in ("External_Programs", "Programs"):
         progs = bc.get(section)
