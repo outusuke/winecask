@@ -49,6 +49,8 @@ Other commands: `env` (per-prefix variables), `program` and `launch` (saved prog
 
 `winecask gui` (or just `winecask`, when a display is available) needs GTK 4 and libadwaita 1.5 (Fedora: `sudo dnf install python3-gobject gtk4 libadwaita`). Per prefix: run and install programs (or drop a file on the window), winetricks dependencies, fonts, settings, shared folders and sandbox switches. Running programs are listed per prefix with a Stop button, and Stop all in the header ends everything. The menu's "Check this computer" runs `doctor`.
 
+![winecask GUI, Programs page](docs/gui.png)
+
 ## Install
 
 ```
