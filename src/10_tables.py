@@ -111,6 +111,8 @@ RUNNER_RELEASES = 12                 # releases per page of the download list
 RUNNER_CACHE_SECONDS = 3600          # how long a downloaded list is reused
 RUNNER_MAX_BYTES = 3 << 30
 RUNNER_ARCHIVE_RE = r"\.(tar\.(xz|gz|bz2)|tgz|txz|tbz2?)$"
+WINETRICKS_URL = "https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"
+WINETRICKS_MAX_BYTES = 8 << 20
 
 # Fonts: what "copy host fonts" copies into a prefix, and where it looks.
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")

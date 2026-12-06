@@ -211,3 +211,20 @@ def runner_fetch(spec, name=None, opener=None):
     finally:
         try: os.unlink(tmp)
         except OSError: pass
+
+
+def winetricks_path():
+    mine = f"{DATA}/winetricks"
+    return mine if os.path.isfile(mine) else shutil.which("winetricks")
+
+
+def winetricks_install(opener=None):
+    """Runs on the host, outside the sandbox."""
+    try:
+        with https_open(WINETRICKS_URL, opener) as r: data = r.read(WINETRICKS_MAX_BYTES + 1)
+    except OSError as e:
+        die(f"download failed: {e}")
+    if len(data) > WINETRICKS_MAX_BYTES or not data.startswith(b"#!") or b"winetricks" not in data[:4096]: die("that download is not the winetricks script; nothing was installed")
+    path = f"{DATA}/winetricks"
+    write_atomic(path, data.decode("utf-8", "replace"), 0o755)
+    return path

@@ -477,13 +477,23 @@ def cmd_tricks(a):
     o, a = parse_args(a, ("--dry-run",))
     if not a: die("usage: winecask tricks NAME [VERB...]   (e.g. vcrun2022 corefonts; no verb opens the winetricks window)")
     name = check_name(a[0])
-    wt = shutil.which("winetricks")
-    if not wt: die("winetricks not found: install it (it is a script), then try again")
+    wt = winetricks_path()
+    if not wt: die("winetricks not found: winecask winetricks install (or install the package), then try again")
     if len(a) == 1 and not (shutil.which("zenity") or shutil.which("kdialog")): die("the winetricks window needs zenity or kdialog installed")
     cfg = load_conf(name)
     if len(a) == 1 and cfg["display"] == "auto": cfg["display"] = "both"      # winetricks opens its window only when DISPLAY is set
     wine, share = need_wine(cfg)
-    sys.exit(run_sandbox(name, cfg, "tricks", [wt] + a[1:], o, wine=wine, share=share))
+    # the sandbox home is empty, so a private copy has to be bound in
+    sys.exit(run_sandbox(name, cfg, "tricks", [wt] + a[1:], o, wine=wine, share=share, files=[wt] if wt.startswith(DATA + "/") else ()))
+
+
+def cmd_winetricks(a):
+    if a in (["install"], ["update"]): print(f"winetricks saved to {tilde(winetricks_install())} (downloaded over https, not checked against a checksum)")
+    elif a == ["remove"]:
+        p = f"{DATA}/winetricks"
+        if os.path.isfile(p): os.unlink(p); print(f"removed {tilde(p)}")
+        else: print("no private winetricks")
+    else: die("usage: winecask winetricks install | update | remove   (a private copy of the winetricks script, so no distro package and no system Wine)")
 
 
 DESKTOP_MIMES = "application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/vnd.microsoft.portable-executable;"

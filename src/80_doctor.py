@@ -57,7 +57,7 @@ def fonts_row():
 
 
 def winetricks_rows():
-    if not shutil.which("winetricks"): return [("NOTE", "winetricks not installed: winecask tricks needs it")]
+    if not winetricks_path(): return [("NOTE", "winetricks not installed: winecask tricks needs it (winecask winetricks install)")]
     rows = [("OK", "winetricks found")]
     need = [t for t in ("cabextract", "unzip") if not shutil.which(t)] + ([] if shutil.which("curl") or shutil.which("wget") else ["curl or wget"])
     if need: rows.append(("WARN", f"winetricks also needs {', '.join(need)} for most verbs"))

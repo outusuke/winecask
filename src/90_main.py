@@ -16,6 +16,7 @@ winecask rename NAME NEW                         give a prefix a new name; its s
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
 winecask uninstall NAME [KEY]                      list installed programs, or run the uninstaller of one (no network, no controllers)
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
+winecask winetricks install | update | remove    keep a private winetricks script, no distro package needed
 winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler (opens files with 'run NAME')
 winecask menu [--remove] NAME PROGRAM              application menu entry for a saved program
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings (no command at all opens it)
@@ -31,7 +32,7 @@ winecask diagnose [LOGFILE]                       list the DLLs and libraries a 
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, open, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "open": cmd_open, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "clone": cmd_clone, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "open": cmd_open, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "clone": cmd_clone, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "winetricks": cmd_winetricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "rename": cmd_rename, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
 
 
@@ -42,7 +43,7 @@ winetricks runs inside the sandbox with network on, on the prefix NAME. Verbs af
   winecask tricks NAME list-installed          what is already there
   winecask tricks NAME list                    categories (winetricks's own list)
   winecask tricks --dry-run NAME dotnet48      show the bubblewrap command only
-Needs the winetricks script on PATH (see: winecask doctor)."""
+Needs winetricks: winecask winetricks install, or the script on PATH (see: winecask doctor)."""
 
 
 RUN_HELP = """

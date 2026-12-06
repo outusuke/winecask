@@ -674,6 +674,33 @@ class Commands(unittest.TestCase):
         self.assertEqual(code, 0); self.assertTrue(out.strip().endswith(f"{bin_}/winetricks"), out)
         self.assertEqual(quiet(S.cmd_tricks, [])[0], 1)
 
+    def test_private_winetricks_is_preferred_and_bound_into_the_sandbox(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t7"])
+        mine = f"{S.DATA}/winetricks"; os.makedirs(S.DATA, exist_ok=True); open(mine, "w").write("#!/bin/sh\n"); os.chmod(mine, 0o755)
+        self.addCleanup(os.unlink, mine)
+        self.fake_tools()
+        out = quiet(S.cmd_tricks, ["--dry-run", "t7", "corefonts"])[1]
+        self.assertTrue(out.strip().endswith(f"{mine} corefonts"), out); self.assertIn(f"--ro-bind {mine} {mine}", out)
+        os.unlink(mine)
+        out = quiet(S.cmd_tricks, ["--dry-run", "t7", "corefonts"])[1]
+        self.assertNotIn(f"--ro-bind {mine}", out)
+        open(mine, "w").close()
+
+    def test_winetricks_command_installs_and_removes(self):
+        script = b"#!/bin/sh\n# winetricks\n"; mine = f"{S.DATA}/winetricks"
+        self.addCleanup(lambda: os.path.exists(mine) and os.unlink(mine))
+        path = S.winetricks_install(FakeOpener({S.WINETRICKS_URL: script}))
+        self.assertEqual(path, mine); self.assertEqual(read(mine), script.decode()); self.assertTrue(os.access(mine, os.X_OK))
+        os.unlink(mine)
+        for bad in (b"<html>not found</html>", b"#!/bin/sh\necho hi\n"):
+            self.assertEqual(quiet(S.winetricks_install, FakeOpener({S.WINETRICKS_URL: bad}))[0], 1); self.assertFalse(os.path.exists(mine))
+        old = S.winetricks_install; S.winetricks_install = lambda: mine
+        try: self.assertIn("winetricks saved", quiet(S.cmd_winetricks, ["install"])[1])
+        finally: S.winetricks_install = old
+        open(mine, "w").close()
+        self.assertIn("removed", quiet(S.cmd_winetricks, ["remove"])[1]); self.assertFalse(os.path.exists(mine))
+        self.assertIn("no private", quiet(S.cmd_winetricks, ["remove"])[1]); self.assertEqual(quiet(S.cmd_winetricks, [])[0], 1)
+
     def test_uninstall_lists_and_runs_the_programs_own_uninstaller(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "un1"])
         w = f"{S.private_home('un1')}/.wine"; os.makedirs(w, exist_ok=True)
@@ -1578,6 +1605,9 @@ class Doctor(unittest.TestCase):
         rows = S.winetricks_rows(); self.assertEqual([r[0] for r in rows], ["OK", "WARN", "NOTE"]); self.assertIn("cabextract, unzip, curl or wget", rows[1][1]); self.assertIn("zenity", rows[2][1])
         os.environ["PATH"] = fake_bin(f"{TMP}/wt2", winetricks="", cabextract="", unzip="", wget="", kdialog="")
         self.assertEqual(S.winetricks_rows(), [("OK", "winetricks found")])
+        os.environ["PATH"] = fake_bin(f"{TMP}/wt3", true=""); mine = f"{S.DATA}/winetricks"
+        os.makedirs(S.DATA, exist_ok=True); open(mine, "w").close(); self.addCleanup(os.unlink, mine)
+        self.assertEqual(S.winetricks_rows()[0], ("OK", "winetricks found"))
 
 
 def can_sandbox():

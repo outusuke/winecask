@@ -122,6 +122,8 @@ RUNNER_RELEASES = 12                 # releases per page of the download list
 RUNNER_CACHE_SECONDS = 3600          # how long a downloaded list is reused
 RUNNER_MAX_BYTES = 3 << 30
 RUNNER_ARCHIVE_RE = r"\.(tar\.(xz|gz|bz2)|tgz|txz|tbz2?)$"
+WINETRICKS_URL = "https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"
+WINETRICKS_MAX_BYTES = 8 << 20
 
 # Fonts: what "copy host fonts" copies into a prefix, and where it looks.
 FONT_FAMILIES = ("DejaVu", "Noto Sans Symbols", "Liberation")
@@ -648,6 +650,23 @@ def runner_fetch(spec, name=None, opener=None):
     finally:
         try: os.unlink(tmp)
         except OSError: pass
+
+
+def winetricks_path():
+    mine = f"{DATA}/winetricks"
+    return mine if os.path.isfile(mine) else shutil.which("winetricks")
+
+
+def winetricks_install(opener=None):
+    """Runs on the host, outside the sandbox."""
+    try:
+        with https_open(WINETRICKS_URL, opener) as r: data = r.read(WINETRICKS_MAX_BYTES + 1)
+    except OSError as e:
+        die(f"download failed: {e}")
+    if len(data) > WINETRICKS_MAX_BYTES or not data.startswith(b"#!") or b"winetricks" not in data[:4096]: die("that download is not the winetricks script; nothing was installed")
+    path = f"{DATA}/winetricks"
+    write_atomic(path, data.decode("utf-8", "replace"), 0o755)
+    return path
 
 
 BPF_LD_W_ABS, BPF_JEQ_K, BPF_JSET_K, BPF_RET_K = 0x20, 0x15, 0x45, 0x06
@@ -1392,7 +1411,7 @@ def fonts_row():
 
 
 def winetricks_rows():
-    if not shutil.which("winetricks"): return [("NOTE", "winetricks not installed: winecask tricks needs it")]
+    if not winetricks_path(): return [("NOTE", "winetricks not installed: winecask tricks needs it (winecask winetricks install)")]
     rows = [("OK", "winetricks found")]
     need = [t for t in ("cabextract", "unzip") if not shutil.which(t)] + ([] if shutil.which("curl") or shutil.which("wget") else ["curl or wget"])
     if need: rows.append(("WARN", f"winetricks also needs {', '.join(need)} for most verbs"))
@@ -1959,13 +1978,23 @@ def cmd_tricks(a):
     o, a = parse_args(a, ("--dry-run",))
     if not a: die("usage: winecask tricks NAME [VERB...]   (e.g. vcrun2022 corefonts; no verb opens the winetricks window)")
     name = check_name(a[0])
-    wt = shutil.which("winetricks")
-    if not wt: die("winetricks not found: install it (it is a script), then try again")
+    wt = winetricks_path()
+    if not wt: die("winetricks not found: winecask winetricks install (or install the package), then try again")
     if len(a) == 1 and not (shutil.which("zenity") or shutil.which("kdialog")): die("the winetricks window needs zenity or kdialog installed")
     cfg = load_conf(name)
     if len(a) == 1 and cfg["display"] == "auto": cfg["display"] = "both"      # winetricks opens its window only when DISPLAY is set
     wine, share = need_wine(cfg)
-    sys.exit(run_sandbox(name, cfg, "tricks", [wt] + a[1:], o, wine=wine, share=share))
+    # the sandbox home is empty, so a private copy has to be bound in
+    sys.exit(run_sandbox(name, cfg, "tricks", [wt] + a[1:], o, wine=wine, share=share, files=[wt] if wt.startswith(DATA + "/") else ()))
+
+
+def cmd_winetricks(a):
+    if a in (["install"], ["update"]): print(f"winetricks saved to {tilde(winetricks_install())} (downloaded over https, not checked against a checksum)")
+    elif a == ["remove"]:
+        p = f"{DATA}/winetricks"
+        if os.path.isfile(p): os.unlink(p); print(f"removed {tilde(p)}")
+        else: print("no private winetricks")
+    else: die("usage: winecask winetricks install | update | remove   (a private copy of the winetricks script, so no distro package and no system Wine)")
 
 
 DESKTOP_MIMES = "application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/vnd.microsoft.portable-executable;"
@@ -3901,6 +3930,7 @@ winecask rename NAME NEW                         give a prefix a new name; its s
 winecask install [--net] [--dir] NAME SETUP      run an installer: no controllers, no network unless --net; the file alone is shared
 winecask uninstall NAME [KEY]                      list installed programs, or run the uninstaller of one (no network, no controllers)
 winecask tricks NAME [VERB...]                   winetricks, with network (no verb: its window)
+winecask winetricks install | update | remove    keep a private winetricks script, no distro package needed
 winecask desktop [--default] [--remove] NAME     menu entry + .exe/.msi handler (opens files with 'run NAME')
 winecask menu [--remove] NAME PROGRAM              application menu entry for a saved program
 winecask gui                                     window (GTK 4 / libadwaita): prefixes, run, install, settings (no command at all opens it)
@@ -3916,7 +3946,7 @@ winecask diagnose [LOGFILE]                       list the DLLs and libraries a 
 winecask doctor                                  check bubblewrap, the kernel, limits and tools
 --dry-run (create, run, launch, open, install, uninstall, tricks, shell) prints the bubblewrap command instead of running it; --no-wait skips waiting for Wine's background processes."""
 
-COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "open": cmd_open, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "clone": cmd_clone, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
+COMMAND_FUNCS = {"create": cmd_create, "run": cmd_run, "launch": cmd_launch, "open": cmd_open, "program": cmd_program, "dir": cmd_dir, "env": cmd_env, "clone": cmd_clone, "fonts": cmd_fonts, "import": cmd_import, "export": cmd_export, "install": cmd_install, "tricks": cmd_tricks, "winetricks": cmd_winetricks, "uninstall": cmd_uninstall, "desktop": cmd_desktop, "menu": cmd_menu, "gui": cmd_gui, "self-install": cmd_self_install, "shell": cmd_shell, "ps": cmd_ps, "stop": cmd_stop, "set": cmd_set, "show": cmd_show,
                  "list": cmd_list, "rename": cmd_rename, "reset": cmd_reset, "remove": cmd_remove, "runner": cmd_runner, "diagnose": cmd_diagnose}
 
 
@@ -3927,7 +3957,7 @@ winetricks runs inside the sandbox with network on, on the prefix NAME. Verbs af
   winecask tricks NAME list-installed          what is already there
   winecask tricks NAME list                    categories (winetricks's own list)
   winecask tricks --dry-run NAME dotnet48      show the bubblewrap command only
-Needs the winetricks script on PATH (see: winecask doctor)."""
+Needs winetricks: winecask winetricks install, or the script on PATH (see: winecask doctor)."""
 
 
 RUN_HELP = """
