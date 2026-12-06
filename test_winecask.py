@@ -652,6 +652,13 @@ class Commands(unittest.TestCase):
         code, out, _ = quiet(S.cmd_show, ["t2"])
         self.assertIn(f"--bind {TMP}/games {TMP}/games", out); self.assertNotIn("--unshare-net", out); self.assertIn("t2", quiet(S.cmd_list, [])[1])
 
+    def test_create_without_wine_keeps_the_settings_for_a_runner_later(self):
+        old = os.environ["PATH"]; os.environ["PATH"] = tempfile.mkdtemp(dir=TMP); self.addCleanup(os.environ.__setitem__, "PATH", old)
+        code, out, err = quiet(S.cmd_create, ["nowine"])
+        self.assertEqual(code, 0); self.assertTrue(os.path.exists(S.conf_path("nowine"))); self.assertIn("runner add", err); self.assertNotIn("wineboot", out)
+        self.assertEqual(quiet(S.cmd_set, ["nowine", "runner", "cmd-r"])[0], 0)
+        self.assertEqual(quiet(S.cmd_create, ["--runner", "missing", "nowine2"])[0], 1); self.assertFalse(os.path.exists(S.conf_path("nowine2")))
+
     def test_run_dry(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "t3"])
         exe = f"{TMP}/game.exe"; open(exe, "w").close()

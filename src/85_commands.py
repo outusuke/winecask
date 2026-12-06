@@ -286,9 +286,13 @@ def cmd_create(a):
     name = check_name(a[0])
     if os.path.exists(conf_path(name)): die(f"'{name}' exists (winecask show {name})")
     cfg = default_conf(); cfg["runner"] = o.get("--runner", "")
-    wine, _ = need_wine(cfg)
+    wine = resolve_runner(cfg["runner"])[0]
+    if not wine and cfg["runner"]: need_wine(cfg)      # a mistyped --runner is still an error
     if not o.get("--dry-run"): save_conf(name, cfg); ensure_prefix(name)
-    print(f"{name}: wine {wine}, prefix {tilde(private_home(name))}/.wine" + ("" if o.get("--dry-run") else f", settings {tilde(conf_path(name))}"))
+    print(f"{name}: wine {wine or '(none yet)'}, prefix {tilde(private_home(name))}/.wine" + ("" if o.get("--dry-run") else f", settings {tilde(conf_path(name))}"))
+    if not wine:
+        warn(f"no wine on PATH, so the prefix is made on its first run: install one, or winecask runner add ARCHIVE and winecask set {name} runner RUNNER")
+        return
     if o.get("--no-init"): return
     rc = prefix_run(name, "install", ["wineboot", "-u"], o, cfg=cfg)      # make the prefix now, offline, so the first real run isn't slow and silent
     if rc: warn(f"wineboot ended with status {rc}; the prefix may still be fine (winecask run {name} winecfg)")
