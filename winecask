@@ -3197,7 +3197,7 @@ def gui_load():
             self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
             self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
             g = self.dll_group = self.collapsed(comps, "DLL overrides", "The list winecfg calls Libraries; tick several to remove them at once")
-            self.dll_rows, self.dll_checks = [], {}
+            self.dll_rows, self.dll_checks, self.dll_picks = [], {}, {}
             self.dll_all = Gtk.Button(label="Select all", valign=Gtk.Align.CENTER, css_classes=["flat"]); self.dll_all.connect("clicked", self.on_dll_all)
             self.dll_remove = Gtk.Button(label="Remove", valign=Gtk.Align.CENTER, css_classes=["destructive-action"]); self.dll_remove.connect("clicked", self.on_dll_remove)
             self.dll_bar = Adw.ActionRow(title="Remove several at once"); self.dll_bar.add_suffix(self.dll_all); self.dll_bar.add_suffix(self.dll_remove)
@@ -3493,12 +3493,16 @@ def gui_load():
 
         def fill_dlls(self):
             for r in self.dll_rows + [self.dll_bar, self.dll_mode, self.dll_add]: self.dll_group.remove(r)
-            self.dll_rows, self.dll_checks = [], {}
+            self.dll_rows, self.dll_checks, self.dll_picks = [], {}, {}
             found = dll_overrides(self.cur) if self.cur else {}
             for dll, mode in found.items():
                 chk = Gtk.CheckButton(valign=Gtk.Align.CENTER); chk.connect("toggled", lambda _c: self.dll_selected())
-                r = Adw.ActionRow(title=dll, subtitle=dict(DLL_MODES).get(mode.replace(" ", ""), mode), use_markup=False, activatable_widget=chk)
-                r.add_prefix(chk); self.dll_group.add_row(r); self.dll_rows.append(r); self.dll_checks[dll] = chk
+                r = Adw.ActionRow(title=dll, use_markup=False, activatable_widget=chk)
+                values = [v for v, _t in DLL_MODES]; mode = mode.replace(" ", "")
+                if mode not in values: values.append(mode)
+                pick = Gtk.DropDown(model=Gtk.StringList.new([dict(DLL_MODES).get(v, v) for v in values]), selected=values.index(mode), valign=Gtk.Align.CENTER)
+                pick.connect("notify::selected", lambda d, _p, k=dll, vs=values: self.dll_edit(self.cur, {k: vs[d.get_selected()]}, refill=False))
+                r.add_prefix(chk); r.add_suffix(pick); self.dll_group.add_row(r); self.dll_rows.append(r); self.dll_checks[dll] = chk; self.dll_picks[dll] = pick
             for r in (self.dll_bar, self.dll_mode, self.dll_add): self.dll_group.add_row(r)
             self.dll_bar.set_visible(bool(found)); self.dll_selected()
 
@@ -3511,13 +3515,13 @@ def gui_load():
             on = not all(c.get_active() for c in self.dll_checks.values())
             for c in self.dll_checks.values(): c.set_active(on)
 
-        def dll_edit(self, name, changes):
+        def dll_edit(self, name, changes, refill=True):
             if any(r["name"] == name for r in self.runs): self.toast(f"stop the programs running in {name} first"); return None
             if not os.path.exists(dll_reg_path(name)): self.toast("The prefix is not made yet; run or install something first"); return None
             old = dll_overrides(name)
             try: dll_overrides_edit(name, changes)
             except OSError as e: self.toast(str(e)); return None
-            if name == self.cur: self.fill_dlls()
+            if refill and name == self.cur: self.fill_dlls()
             return old
 
         def on_dll_remove(self, _b):
