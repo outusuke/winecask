@@ -2328,6 +2328,11 @@ class Gui(unittest.TestCase):
                                                      "Discarded the saved files.", "No files saved by programs yet", "No prefix named nope-none"])
         self.assertFalse(w.expander.get_expanded()); self.select("gui1")
 
+    def test_13_output_panel_keeps_only_the_last_lines(self):
+        w = self.win; w.log("".join(f"line {i}\n" for i in range(S.LOG_MAX_LINES * 2)))
+        self.assertLessEqual(w.log_view.get_buffer().get_line_count(), S.LOG_MAX_LINES + 1)
+        self.assertIn(f"line {S.LOG_MAX_LINES * 2 - 1}", self.text())
+
     def test_13_failed_run_offers_wine_errors(self):
         w = self.win; self.select("gui1"); calls = []; real = w.toast
         w.toast = lambda text, button=None, then=None: calls.append((text, button, then))
@@ -2335,7 +2340,7 @@ class Gui(unittest.TestCase):
             done = []; w.job("run", "nope-none", "winecfg", then=lambda: done.append(1)); self.assertTrue(self.spin(lambda: done))
             w.job("--version", then=lambda: done.append(2)); self.assertTrue(self.spin(lambda: len(done) == 2))
         finally: w.toast = real
-        self.assertEqual(calls[0][1], "Show Wine errors"); self.assertIsNone(calls[1][1])
+        self.assertEqual(calls[0][1], "Troubleshoot"); self.assertIsNone(calls[1][1])
         seen = []; real = w.job; w.job = lambda *a, **k: seen.append(a)
         try: calls[0][2]()
         finally: w.job = real

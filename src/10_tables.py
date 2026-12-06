@@ -103,6 +103,7 @@ SETTINGS_HELP = {
 }
 
 UNDO_MINUTES = 10                # how long a copy of saved files into a program folder can be undone
+LOG_MAX_LINES = 5000             # the Output panel keeps this many lines; a +all debug log would otherwise grow without end
 LIVE_POLL = 5                    # seconds between looks at the saved changes of a running program
 
 # Wine builds you can download: short name -> GitHub owner/repo (any other owner/repo works too).

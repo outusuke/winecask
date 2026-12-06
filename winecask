@@ -114,6 +114,7 @@ SETTINGS_HELP = {
 }
 
 UNDO_MINUTES = 10                # how long a copy of saved files into a program folder can be undone
+LOG_MAX_LINES = 5000             # the Output panel keeps this many lines; a +all debug log would otherwise grow without end
 LIVE_POLL = 5                    # seconds between looks at the saved changes of a running program
 
 # Wine builds you can download: short name -> GitHub owner/repo (any other owner/repo works too).
@@ -3860,6 +3861,7 @@ def gui_load():
 
         def log(self, text):
             self.expander.set_visible(True); buf = self.log_view.get_buffer(); buf.insert(buf.get_end_iter(), text)
+            if buf.get_line_count() > LOG_MAX_LINES + 500: buf.delete(buf.get_start_iter(), buf.get_iter_at_line(buf.get_line_count() - LOG_MAX_LINES))
             self.log_view.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
 
         def job(self, *args, then=None, ok=None, report=None, on_line=None):
@@ -3885,9 +3887,10 @@ def gui_load():
                 for h in gui_hints("\n".join(seen)) if args[0] in ("run", "launch", "install") else []: self.log(f"hint: {h}\n")
                 again = with_wine_errors(args) if rc else None
                 trouble = args[:2] == ("diagnose", "--run")
-                rows = doctor_rows(seen) if args[0] == "doctor" else diagnose_rows(seen) if trouble else []
-                if rows or trouble and rc == 0: self.doctor_dialog(rows, "Troubleshoot", "No problems recognised") if trouble else self.doctor_dialog(rows)
-                elif again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Show Wine errors", lambda: self.job(*again))
+                retry = args[0] in ("run", "launch") and any(a.startswith("--debug") for a in args)
+                rows = doctor_rows(seen) if args[0] == "doctor" else diagnose_rows(seen) if trouble else diagnose_rows(diagnose_report("\n".join(seen), package_manager())) if retry else []
+                if rows or trouble and rc == 0: self.doctor_dialog(rows, "Troubleshoot", "No problems recognised") if trouble or retry else self.doctor_dialog(rows)
+                elif again: self.toast(f"{args[0]} failed (status {rc}), see Output", "Troubleshoot", lambda: self.job(*again))
                 elif args[0] == "dir" and rc == 0: (report or (lambda lines: self.toast(dir_result_text(lines))))(seen)
                 else: self.toast({("runner", "add"): "Wine build added", ("runner", "remove"): "Wine build removed"}.get(args[:2], f"{args[0]} finished") if rc == 0 else f"{args[0]} failed (status {rc}), see Output")
                 if (rc or trouble or any(a.startswith("--debug") for a in args)) and not rows: self.expander.set_expanded(True)
