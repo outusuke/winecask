@@ -258,13 +258,23 @@ def apply_winver(name, cfg, wine, share):
     else: write_atomic(winver_marker(name), want + "\n")
 
 
+def start_folder(cfg, files, dirs):
+    # Windows starts a program in its own folder; games that load files by relative path break from the private home.
+    if dirs: return dirs[0]
+    if cfg["workdir"] or not files: return None
+    d = os.path.dirname(files[0])
+    for r in cfg["share"] + cfg["share_ro"]:
+        if os.path.isdir(r) and (d == r or d.startswith(r.rstrip("/") + "/")): return d
+    return None
+
+
 def prefix_run(name, profile, wine_args, o, files=(), dirs=(), cfg=None, docs=()):
     cfg = cfg or load_conf(name)
     wine, share = need_wine(cfg)
     if profile == "run" and cfg["sound"] and not wine_audio_driver(wine): warn(f"{wine} has no audio driver (no winepulse or winealsa beside it): programs will say there is no sound card; install the audio part of your Wine, the package that provides winepulse.drv")
     if profile == "run" and wine_32bit_problem(wine): warn(f"{wine}: {wine_32bit_problem(wine)}")
     if cfg["winver"] and not o.get("--dry-run"): apply_winver(name, cfg, wine, share)
-    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, docs=docs, cwd=dirs[0] if dirs else None,
+    return run_sandbox(name, cfg, profile, [wine] + wine_args, o, wine=wine, share=share, files=files, dirs=dirs, docs=docs, cwd=start_folder(cfg, files, dirs),
                        pre=cfg["pre_launch"] if profile == "run" else None)
 
 

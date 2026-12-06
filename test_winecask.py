@@ -910,6 +910,15 @@ class Commands(unittest.TestCase):
         quiet(S.cmd_program, ["ds", "add", "g", exe])
         self.assertIn(f"--chdir {d} --", quiet(S.cmd_launch, ["--dry-run", "ds", "g"])[1])
 
+    def test_exe_in_a_shared_folder_starts_there(self):
+        quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "sf"])
+        d = tempfile.mkdtemp(dir=TMP); os.mkdir(f"{d}/bin"); exe = f"{d}/bin/g.exe"; open(exe, "w").close()
+        self.assertIn(f"--chdir {TMP}", quiet(S.cmd_run, ["--dry-run", "sf", exe])[1])
+        quiet(S.cmd_set, ["sf", "share", d])
+        self.assertIn(f"--chdir {d}/bin --", quiet(S.cmd_run, ["--dry-run", "sf", exe])[1])
+        quiet(S.cmd_set, ["sf", "workdir", "/opt/g"])
+        self.assertIn("--chdir /opt/g --", quiet(S.cmd_run, ["--dry-run", "sf", exe])[1])
+
     def test_no_dir_overrides_the_setting_for_one_run(self):
         quiet(S.cmd_create, ["--runner", "cmd-r", "--no-init", "nd"]); quiet(S.cmd_set, ["nd", "dir", "1"])
         d = tempfile.mkdtemp(dir=TMP); exe = f"{d}/g.exe"; open(exe, "w").close()
