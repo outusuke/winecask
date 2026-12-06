@@ -3041,6 +3041,62 @@ def settings_state(rows, log):
     return undo, active
 
 
+DLL_MODES = (("native,builtin", "Native, then built-in"), ("builtin,native", "Built-in, then native"), ("native", "Native"), ("builtin", "Built-in"), ("", "Disabled"))
+DLL_SECTION = re.compile(r"\[Software\\\\Wine\\\\DllOverrides\](?: \d+)?\s*$", re.I)
+DLL_NAME = re.compile(r"\*?[a-z0-9_.-]+")
+
+
+def dll_name(text):
+    n = text.strip().lower()
+    if n.endswith(".dll"): n = n[:-4]
+    return n if DLL_NAME.fullmatch(n) else None
+
+
+def dll_reg_path(name):
+    return f"{private_home(name)}/.wine/user.reg"
+
+
+def dll_overrides(name):
+    found, inside = {}, False
+    try:
+        with open(dll_reg_path(name), errors="replace") as f: lines = f.read().splitlines()
+    except OSError: return found
+    for line in lines:
+        if line.startswith("["): inside = bool(DLL_SECTION.match(line))
+        elif inside:
+            m = REG_STRING.match(line)
+            if m: found[reg_unescape(m[1])] = reg_unescape(m[2])
+    return dict(sorted(found.items()))
+
+
+def dll_overrides_edit(name, changes):
+    # changes maps dll to a mode, or to None to delete it; Wine rewrites user.reg when its last program exits, so the prefix must be stopped
+    path, esc = dll_reg_path(name), lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
+    with open(path, "rb") as f: lines = f.read().decode("utf-8", "surrogateescape").split("\n")
+    want = {k.lower(): v for k, v in changes.items()}
+    out, inside, end, seen = [], False, None, set()
+    for line in lines:
+        if line.startswith("["):
+            inside = bool(DLL_SECTION.match(line))
+            if inside: end = len(out) + 1
+        elif inside and line.strip():
+            m = REG_STRING.match(line); key = m and reg_unescape(m[1]).lower()
+            if key in want:
+                seen.add(key)
+                if want[key] is None: continue
+                line = f'"{m[1]}"="{esc(want[key])}"'
+            end = len(out) + 1
+        out.append(line)
+    new = [f'"{esc(k)}"="{esc(v)}"' for k, v in want.items() if v is not None and k not in seen]
+    if new and end is not None: out[end:end] = new
+    elif new:
+        while out and not out[-1].strip(): out.pop()
+        out += ["", f"[Software\\\\Wine\\\\DllOverrides] {int(time.time())}", *new, "", ""]
+    tmp = f"{path}.winecask-tmp"
+    with open(tmp, "wb") as f: f.write("\n".join(out).encode("utf-8", "surrogateescape"))
+    os.chmod(tmp, os.stat(path).st_mode & 0o777); os.replace(tmp, path)
+
+
 def gui_argv(*args):
     return [sys.executable, os.path.realpath(__file__), *args]
 
@@ -3140,6 +3196,15 @@ def gui_load():
             g = self.collapsed(comps, "Fonts", "Fixes missing letters and symbols")
             self.action_row(g, "Fonts from this computer", f"Copies {', '.join(FONT_FAMILIES)}", "Copy", lambda: self.job("fonts", self.cur, *FONT_FAMILIES))
             self.action_row(g, "Font files", "Add your own .ttf, .otf or .ttc files", "Choose…", self.pick_fonts)
+            g = self.dll_group = self.collapsed(comps, "DLL overrides", "The list winecfg calls Libraries; tick several to remove them at once")
+            self.dll_rows, self.dll_checks = [], {}
+            self.dll_all = Gtk.Button(label="Select all", valign=Gtk.Align.CENTER, css_classes=["flat"]); self.dll_all.connect("clicked", self.on_dll_all)
+            self.dll_remove = Gtk.Button(label="Remove", valign=Gtk.Align.CENTER, css_classes=["destructive-action"]); self.dll_remove.connect("clicked", self.on_dll_remove)
+            self.dll_bar = Adw.ActionRow(title="Remove several at once"); self.dll_bar.add_suffix(self.dll_all); self.dll_bar.add_suffix(self.dll_remove)
+            self.dll_mode = Adw.ComboRow(title="Load order for a new one", model=Gtk.StringList.new([t for _v, t in DLL_MODES]))
+            self.dll_add = Adw.EntryRow(title="Add a DLL, e.g. d3d11", show_apply_button=True); self.dll_add.connect("apply", self.on_dll_add)
+            for r in (self.dll_bar, self.dll_mode, self.dll_add): g.add_row(r)
+            g.connect("notify::expanded", lambda r, _p: r.get_expanded() and self.fill_dlls())
             g = self.collapsed(comps, "Winetricks", "Anything else winetricks offers; uses the network")
             self.tricks_group, self.tricks_rows, self.setting_rows = g, None, []
             g.connect("notify::expanded", lambda r, _p: r.get_expanded() and self.tricks_ready())
@@ -3218,7 +3283,7 @@ def gui_load():
                 self.sync.set_selected(SYNC_MODES.index(cfg["sync"]))
                 self.winver.set_selected(WINVERS.index(cfg["winver"]) + 1 if cfg["winver"] else 0)
                 for k, r in self.texts.items(): r.set_text(cfg[k])
-                self.fill_runners(cfg["runner"]); self.fill_env(cfg); self.fill_programs(cfg); self.fill_folders(cfg); self.mark_deps(); self.fill_running()
+                self.fill_runners(cfg["runner"]); self.fill_env(cfg); self.fill_dlls(); self.fill_programs(cfg); self.fill_folders(cfg); self.mark_deps(); self.fill_running()
                 self.menu.set_active(os.path.exists(os.path.join(desktop_dir(), f"winecask-{self.cur}.desktop")))
                 self.info.set_subtitle(f"{tilde(private_home(self.cur))}/.wine, runner {cfg['runner'] or '(PATH)'}")
             finally: self.loading = False
@@ -3425,6 +3490,47 @@ def gui_load():
         def on_env_del(self, key):
             if not self.cur: return
             cfg = load_conf(self.cur); set_value(cfg, "setenv", "-" + key); save_conf(self.cur, cfg); self.fill_env(cfg)
+
+        def fill_dlls(self):
+            for r in self.dll_rows + [self.dll_bar, self.dll_mode, self.dll_add]: self.dll_group.remove(r)
+            self.dll_rows, self.dll_checks = [], {}
+            found = dll_overrides(self.cur) if self.cur else {}
+            for dll, mode in found.items():
+                chk = Gtk.CheckButton(valign=Gtk.Align.CENTER); chk.connect("toggled", lambda _c: self.dll_selected())
+                r = Adw.ActionRow(title=dll, subtitle=dict(DLL_MODES).get(mode.replace(" ", ""), mode), use_markup=False, activatable_widget=chk)
+                r.add_prefix(chk); self.dll_group.add_row(r); self.dll_rows.append(r); self.dll_checks[dll] = chk
+            for r in (self.dll_bar, self.dll_mode, self.dll_add): self.dll_group.add_row(r)
+            self.dll_bar.set_visible(bool(found)); self.dll_selected()
+
+        def dll_selected(self):
+            n = sum(c.get_active() for c in self.dll_checks.values())
+            self.dll_bar.set_subtitle(f"{n} selected" if n else "Nothing selected")
+            self.dll_remove.set_sensitive(bool(n)); self.dll_all.set_label("Select none" if n and n == len(self.dll_checks) else "Select all")
+
+        def on_dll_all(self, _b):
+            on = not all(c.get_active() for c in self.dll_checks.values())
+            for c in self.dll_checks.values(): c.set_active(on)
+
+        def dll_edit(self, name, changes):
+            if any(r["name"] == name for r in self.runs): self.toast(f"stop the programs running in {name} first"); return None
+            if not os.path.exists(dll_reg_path(name)): self.toast("The prefix is not made yet; run or install something first"); return None
+            old = dll_overrides(name)
+            try: dll_overrides_edit(name, changes)
+            except OSError as e: self.toast(str(e)); return None
+            if name == self.cur: self.fill_dlls()
+            return old
+
+        def on_dll_remove(self, _b):
+            gone = [d for d, c in self.dll_checks.items() if c.get_active()]
+            old = self.cur and gone and self.dll_edit(self.cur, dict.fromkeys(gone))
+            if old is None or not gone: return
+            n, back = self.cur, {d: old[d] for d in gone if d in old}
+            self.toast(f"Removed {plural(len(back), 'DLL override')}", "Undo", lambda: self.dll_edit(n, back))
+
+        def on_dll_add(self, row):
+            dll = dll_name(row.get_text())
+            if not dll: self.toast("use a DLL name such as d3d11"); return
+            if self.cur and self.dll_edit(self.cur, {dll: DLL_MODES[self.dll_mode.get_selected()][0]}) is not None: row.set_text("")
 
         def fill_programs(self, cfg):
             for r in self.prog_rows + [self.prog_add, self.prog_inst]: self.prog_group.remove(r)

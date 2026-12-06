@@ -2041,6 +2041,41 @@ class Desktop(unittest.TestCase):
         self.assertFalse(os.path.exists(f"{self.xdg}/applications/winecask-nope.desktop"))
 
 
+class DllOverrides(unittest.TestCase):
+    REG = ('WINE REGISTRY Version 2\n;; All keys relative to \\\\User\\\\S-1-5-21-0\n\n#arch=win64\n\n'
+           '[Software\\\\Wine\\\\DllOverrides] 1700000000\n#time=1d9\n"*d3d9"="native"\n"d3d11"="native,builtin"\n"dxgi"=""\n\n'
+           '[Software\\\\Wine\\\\Direct3D] 1700000000\n"d3d11"="keep me"\n\n')
+
+    def setUp(self):
+        self.n = f"dll{self.id().rsplit('_', 1)[-1]}"; S.save_conf(self.n, S.default_conf())
+        os.makedirs(f"{S.private_home(self.n)}/.wine", exist_ok=True); self.reg = S.dll_reg_path(self.n)
+
+    def put(self, text): open(self.reg, "w").write(text)
+
+    def test_reads_only_the_dll_overrides_key(self):
+        self.put(self.REG); self.assertEqual(S.dll_overrides(self.n), {"*d3d9": "native", "d3d11": "native,builtin", "dxgi": ""})
+        self.assertEqual(S.dll_overrides("dll-nowhere"), {})
+
+    def test_removes_several_at_once_and_touches_nothing_else(self):
+        self.put(self.REG); S.dll_overrides_edit(self.n, {"D3D11": None, "dxgi": None, "not-there": None})
+        self.assertEqual(S.dll_overrides(self.n), {"*d3d9": "native"})
+        self.assertEqual(open(self.reg).read(), self.REG.replace('"d3d11"="native,builtin"\n"dxgi"=""\n', ""))
+
+    def test_adds_and_changes(self):
+        self.put(self.REG); S.dll_overrides_edit(self.n, {"d3d11": "builtin", "vcruntime140": "native,builtin"})
+        self.assertEqual(S.dll_overrides(self.n), {"*d3d9": "native", "d3d11": "builtin", "dxgi": "", "vcruntime140": "native,builtin"})
+        self.assertIn('[Software\\\\Wine\\\\Direct3D] 1700000000\n"d3d11"="keep me"\n', open(self.reg).read())
+
+    def test_makes_the_key_when_the_prefix_has_none(self):
+        self.put("WINE REGISTRY Version 2\n\n#arch=win64\n\n[Software\\\\Wine\\\\Direct3D] 1700000000\n\"x\"=\"1\"\n\n")
+        S.dll_overrides_edit(self.n, {"d3d9": "native"}); self.assertEqual(S.dll_overrides(self.n), {"d3d9": "native"})
+        self.assertTrue(open(self.reg).read().endswith('"d3d9"="native"\n\n')); self.assertIn('"x"="1"', open(self.reg).read())
+
+    def test_names(self):
+        self.assertEqual([S.dll_name(t) for t in ("d3d11", " D3D11.DLL ", "*d3d9", "api-ms-win-crt-runtime-l1-1-0")], ["d3d11", "d3d11", "*d3d9", "api-ms-win-crt-runtime-l1-1-0"])
+        for bad in ("", "*", ".dll", "a b", 'a"b', "a\\b", "a=b"): self.assertIsNone(S.dll_name(bad), bad)
+
+
 def gtk_ok():
     try:
         import gi
@@ -2345,6 +2380,25 @@ class Gui(unittest.TestCase):
         try: calls[0][2]()
         finally: w.job = real
         self.assertEqual(seen, [("run", "--debug", "err+all", "nope-none", "winecfg")])
+
+    def test_18_dll_overrides_remove_several_at_once(self):
+        w = self.win; self.select("gui1"); reg = S.dll_reg_path("gui1"); os.makedirs(os.path.dirname(reg), exist_ok=True)
+        open(reg, "w").write(DllOverrides.REG); told = []; real = w.toast; w.toast = lambda t, *a, **k: told.append((t, a))
+        try:
+            self.select("gui1"); w.dll_group.set_expanded(True); self.assertEqual([r.get_title() for r in w.dll_rows], ["*d3d9", "d3d11", "dxgi"])
+            self.assertFalse(w.dll_remove.get_sensitive()); self.assertEqual(w.dll_all.get_label(), "Select all")
+            w.dll_all.emit("clicked"); self.assertTrue(w.dll_remove.get_sensitive()); self.assertEqual((w.dll_all.get_label(), w.dll_bar.get_subtitle()), ("Select none", "3 selected"))
+            w.dll_all.emit("clicked"); self.assertEqual(w.dll_bar.get_subtitle(), "Nothing selected")
+            w.dll_checks["d3d11"].set_active(True); w.dll_checks["dxgi"].set_active(True); w.dll_remove.emit("clicked")
+            self.assertEqual(S.dll_overrides("gui1"), {"*d3d9": "native"}); self.assertEqual([r.get_title() for r in w.dll_rows], ["*d3d9"])
+            self.assertEqual(told[-1][0], "Removed 2 DLL overrides"); told[-1][1][1]()
+            self.assertEqual(S.dll_overrides("gui1"), {"*d3d9": "native", "d3d11": "native,builtin", "dxgi": ""}); self.assertEqual(len(w.dll_rows), 3)
+            w.dll_mode.set_selected(2); w.dll_add.set_text("MSVCP140.dll"); w.dll_add.emit("apply")
+            self.assertEqual(S.dll_overrides("gui1")["msvcp140"], "native"); self.assertEqual(w.dll_add.get_text(), "")
+            w.dll_add.set_text("not a dll"); w.dll_add.emit("apply"); self.assertEqual(len(S.dll_overrides("gui1")), 4); self.assertIn("DLL name", told[-1][0])
+            w.runs = [{"name": "gui1"}]; w.dll_checks["dxgi"].set_active(True); w.dll_remove.emit("clicked")
+            self.assertIn("dxgi", S.dll_overrides("gui1")); self.assertIn("stop the programs", told[-1][0])
+        finally: w.toast = real; w.runs = []
 
 
 def iter_rows(lb):

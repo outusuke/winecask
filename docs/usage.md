@@ -64,4 +64,4 @@ The entry is listed under Wine unless you set a category: `winecask program NAME
 
 ## GUI
 
-Per prefix: run and install programs (or drop a file on the window), winetricks dependencies, fonts, settings, shared folders and sandbox switches. Running programs are listed per prefix with a Stop button. Stop all in the header ends everything. The menu's "Check this computer" runs `doctor`.
+Per prefix: run and install programs (or drop a file on the window), winetricks dependencies, fonts, settings, shared folders and sandbox switches. The Components tab lists the prefix's DLL overrides (what winecfg shows under Libraries): tick several and remove them at once, or add one. Stop the prefix's programs first. Running programs are listed per prefix with a Stop button. Stop all in the header ends everything. The menu's "Check this computer" runs `doctor`.
