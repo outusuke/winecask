@@ -13,16 +13,21 @@ BACKTRACE_RE = re.compile(r"^Backtrace:\s*\n=>\d+ 0x([0-9A-Fa-f]+) (?:(\S+?)\+0x
 HANDLER_RE = re.compile(r"calling handler at ([0-9A-Fa-f]+)")
 ERR_RE = re.compile(r"^\S*?err:(\S+?):(\S+) (.*)$", re.M)
 AUDIO_LIBS = ("libpulse.so.0", "libasound.so.2")
+UNIXLIB_RE = re.compile(r'/(i386|x86_64)-unix/[^"\s]*": ([\w.+-]+\.so[\w.]*): cannot open')
+HARMLESS_ERRS = (("wineboot:process_run_key", "winemenubuilder"), ("ntoskrnl:ZwLoadDriver", ""), ("wgl:get_window_unused_drawable", ""),    # err: lines most Wine runs print and that break nothing
+                 ("d3d:wined3d_swapchain_resize_buffers", ""), ("dbghelp_msc:codeview_process_info", ""))
 
 
 def package_manager():
     return next((m for m in ("dnf", "apt-get", "pacman", "zypper") if shutil.which(m)), None)
 
 
-def lib_install_hint(lib, pm):
+def lib_install_hint(lib, pm, bits=None):
     """A command that finds or installs the package holding system library `lib` (a soname like libgnutls.so.30, or a bare name like libgnutls); 32-bit programs need the 32-bit package."""
     versioned = ".so." in lib
     name = lib if ".so" in lib else f"{lib}.so"
+    if pm == "dnf" and versioned and bits:
+        return f"sudo dnf install '{lib}'" if bits == 32 else f"sudo dnf install '{lib}()(64bit)'"
     if pm == "dnf":
         return f"sudo dnf install '{lib}'  (64-bit: '{lib}()(64bit)')" if versioned else f"dnf provides '*/{name}.*'  then install the .i686 one for 32-bit programs"
     if pm == "apt-get": return f"apt-file search -x '/{re.escape(name)}'  then sudo apt install PACKAGE:i386 for 32-bit programs"
@@ -115,7 +120,8 @@ def diagnose_report(text, pm=None):
         tried = m.group(1).strip('L"')
         out.append(f"no audio driver started (tried {tried}): Wine could not load its audio libraries; check " + ", ".join(AUDIO_LIBS))
         libs += [l for l in AUDIO_LIBS if l not in libs]
-    for lib in dedupe(libs): out.append(f"missing system library {lib}: {lib_install_hint(lib, pm)}")
+    bits = {lib: 32 if arch == "i386" else 64 for arch, lib in UNIXLIB_RE.findall(text)}
+    for lib in dedupe(libs): out.append(f"missing system library {lib}: {lib_install_hint(lib, pm, bits.get(lib))}")
     addrs = [int(a, 16) for a in CRASH_ADDR_RE.findall(text)]
     if "stack overflow" in text:
         handlers = [h.upper() for h in HANDLER_RE.findall(text)]
@@ -136,6 +142,8 @@ def diagnose_report(text, pm=None):
     for lib in dedupe(hint): out.append(f"check system library {lib}: {lib_install_hint(lib, pm)}")
     if natives: out.append(f"{len(natives)} DLL(s) loaded from outside Windows' own folders (mods or plugins): " + ", ".join(dedupe(p.rsplit("\\", 1)[-1] for p in natives)))
     errs = {}
-    for ch, fn, msg in ERR_RE.findall(text): errs[f"{ch}:{fn} {msg}"[:150]] = errs.get(f"{ch}:{fn} {msg}"[:150], 0) + 1
+    for ch, fn, msg in ERR_RE.findall(text):
+        if any(f"{ch}:{fn}" == k and n in msg for k, n in HARMLESS_ERRS): continue
+        errs[f"{ch}:{fn} {msg}"[:150]] = errs.get(f"{ch}:{fn} {msg}"[:150], 0) + 1
     for e, n in sorted(errs.items(), key=lambda kv: -kv[1])[:8]: out.append(f"err: {e}" + (f" (x{n})" if n > 1 else ""))
     return out

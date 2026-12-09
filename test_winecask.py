@@ -1145,6 +1145,11 @@ class Commands(unittest.TestCase):
         rows2 = "\n".join(S.diagnose_report('0024:err:d3d:wined3d_caps_gl_ctx_create Failed to create a window.\n0024:err:waylanddrv:wayland_process_init x\n0024:err:system:NtUserChangeDisplaySettings Changing L"\\\\.\\DISPLAY1" display settings returned -2.', "dnf"))
         for w in ("libwayland-egl.so.1", "libXrandr.so.2", "virtual desktop"): self.assertIn(w, rows2)
         self.assertEqual(S.diagnose_report("fixme:all fine", "dnf"), [])
+        so = '0024:warn:module:load_builtin_unixlib failed to load "/w/lib/wine/%s-unix/winegstreamer.so": libgstvideo-1.0.so.0: cannot open shared object file: No such file or directory'
+        self.assertEqual(S.diagnose_report(so % "i386", "dnf"), ["missing system library libgstvideo-1.0.so.0: sudo dnf install 'libgstvideo-1.0.so.0'"])
+        self.assertEqual(S.diagnose_report(so % "x86_64", "dnf"), ["missing system library libgstvideo-1.0.so.0: sudo dnf install 'libgstvideo-1.0.so.0()(64bit)'"])
+        self.assertEqual(S.diagnose_report('0024:err:wgl:get_window_unused_drawable Using experimental framebuffer OpenGL surface\n002c:err:wineboot:process_run_key Error running cmd L"C:\\\\windows\\\\system32\\\\winemenubuilder.exe -a -r" (126).\n0024:err:ntoskrnl:ZwLoadDriver failed to create driver x: c00000e5', "dnf"), [])
+        self.assertEqual(len(S.diagnose_report('002c:err:wineboot:process_run_key Error running cmd L"other.exe" (126).', "dnf")), 1)
         self.assertIn("pacman -F libz.so.1", S.lib_install_hint("libz.so.1", "pacman")); self.assertIn("install the package that provides", S.lib_install_hint("libz.so.1", None))
         self.assertEqual(S.module_at([("a", 10), ("b", 20)], 25), ("b", 20)); self.assertIsNone(S.module_at([("a", 10)], 5))
 
