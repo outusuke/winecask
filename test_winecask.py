@@ -304,6 +304,20 @@ class Sandbox(unittest.TestCase):
         self.assertTrue(base.startswith(f"{S.prefix_root('g')}/overlay/") and not base.startswith(S.private_home("g")))
         self.assertNotEqual(S.overlay_dir("g", "/d"), S.overlay_dir("g", "/e"))
 
+    def test_wayland_warns_when_the_prefix_driver_list_lacks_it(self):
+        reg = f"{S.private_home('wl')}/.wine/user.reg"
+        os.makedirs(os.path.dirname(reg), exist_ok=True)
+        notes = lambda mode: S.sandbox("wl", {**S.default_conf(), "display": mode}, "run", ["wine"], host=fake_host(), environ={})[1]
+        try:
+            with open(reg, "w") as f: f.write('[Software\\\\Wine\\\\Drivers] 1\n"Graphics"="x11"\n')
+            self.assertIn("Graphics driver list is 'x11'", notes("wayland")[0])
+            self.assertEqual(notes("both"), []); self.assertEqual(notes("x11"), [])
+            with open(reg, "w") as f: f.write('[Software\\\\Wine\\\\Drivers] 1\n"Graphics"="wayland,x11"\n')
+            self.assertEqual(notes("wayland"), [])
+            with open(reg, "w") as f: f.write('[Software\\\\Wine\\\\Mac Driver] 1\n"Graphics"="x11"\n')
+            self.assertEqual(notes("wayland"), [])
+        finally: shutil.rmtree(S.private_home("wl"), ignore_errors=True)
+
     def test_dir_falls_back_to_read_only_with_a_warning(self):
         a, notes = self.p(files=["/d/g.exe"], dirs=["/d"])
         self.assertTrue(has(a, "--ro-bind", "/d", "/d")); self.assertNotIn("--overlay", a)

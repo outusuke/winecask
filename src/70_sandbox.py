@@ -37,6 +37,23 @@ def display_choice(cfg, host):
     return wl, x, notes
 
 
+GRAPHICS_RE = re.compile(r'"Graphics"="([^"]*)"$', re.I)
+
+
+def graphics_drivers(name):
+    """The Graphics driver list saved in the prefix's user.reg, or None when it has none."""
+    try:
+        with open(f"{private_home(name)}/.wine/user.reg", errors="replace") as f: lines = f.read().splitlines()
+    except OSError: return None
+    inside = False
+    for line in lines:
+        if line.startswith("["): inside = line.lower().startswith("[software\\\\wine\\\\drivers]")
+        elif inside:
+            m = GRAPHICS_RE.match(line)
+            if m: return m[1]
+    return None
+
+
 def sandbox_env(name, cfg, host, *, wine, runner_share, wl, x, environ, wait, hud=False, gm=False):
     rt, home = host["rt"], host["home"]
     path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -75,6 +92,10 @@ def sandbox(name, cfg, profile, command, *, host, wine=None, runner_share=None, 
     home, rt = host["home"], host["rt"]
     on = net if net is not None else (cfg["net"] if p["net"] == "conf" else p["net"])
     wl, x, notes = display_choice(cfg, host)
+    if wl and not x:
+        g = graphics_drivers(name)
+        if g is not None and "wayland" not in g.lower():
+            notes.append(f"this prefix's Graphics driver list is '{g}', so Wine never tries Wayland: winecask run {name} reg add 'HKCU\\Software\\Wine\\Drivers' /v Graphics /t REG_SZ /d wayland,x11 /f")
     a = [bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
     if on: a.append("--share-net")
     if host.get("disable_userns"): a += ["--unshare-user", "--disable-userns"]
