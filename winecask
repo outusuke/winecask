@@ -4035,7 +4035,8 @@ def gui_load():
                 except GLib.Error: text = None
                 if text is None: p.wait_async(None, end); return
                 self.log(text + "\n")
-                if len(seen) < 20000: seen.append(text)
+                seen.append(text)
+                if len(seen) > 20000: del seen[:5000]   # keep the tail: a crash lands at the end of a long debug log
                 if on_line: on_line(text)
                 stream.read_line_async(GLib.PRIORITY_DEFAULT, None, line)
             out.read_line_async(GLib.PRIORITY_DEFAULT, None, line)

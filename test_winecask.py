@@ -2395,6 +2395,16 @@ class Gui(unittest.TestCase):
         finally: w.job = real
         self.assertEqual(seen, [("run", "--debug", "err+all", "nope-none", "winecfg")])
 
+    def test_13_troubleshoot_retry_reads_the_end_of_a_long_log(self):
+        w = self.win; self.select("gui1"); shown = []; real, argv = w.doctor_dialog, S.gui_argv
+        w.doctor_dialog = lambda rows, *a: shown.append(rows)
+        script = "import sys\nfor i in range(30000): print('line', i)\nprint('err:module:import_dll Library zzz.dll not found')"
+        S.gui_argv = lambda *a: [S.sys.executable, "-c", script]
+        try:
+            done = []; w.job("run", "--debug", "err+all", "gui1", "x.exe", then=lambda: done.append(1)); self.assertTrue(self.spin(lambda: done, 30))
+        finally: w.doctor_dialog, S.gui_argv = real, argv
+        self.assertTrue(shown and any("zzz.dll" in t for _s, t in shown[0]))
+
     def test_18_dll_overrides_remove_several_at_once(self):
         w = self.win; self.select("gui1"); reg = S.dll_reg_path("gui1"); os.makedirs(os.path.dirname(reg), exist_ok=True)
         open(reg, "w").write(DllOverrides.REG); told = []; real = w.toast; w.toast = lambda t, *a, **k: told.append((t, a))
