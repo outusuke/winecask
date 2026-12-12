@@ -59,4 +59,4 @@ Tests: `python3 test_winecask.py`. The GUI tests need `xvfb-run -a env GSK_RENDE
 
 ## License
 
-GPL-3.0-or-later.
+GPL-3.0-or-later. See [LICENSE](LICENSE).
